@@ -10,14 +10,14 @@ const router = express.Router();
 const CATEGORIES = ['plugin', 'datapack', 'skript', 'mod', 'bot', 'website', 'other'];
 const PLATFORMS = ['Paper / Spigot', 'Purpur', 'Fabric', 'Forge', 'Velocity / BungeeCord', 'Bedrock (Nukkit)', 'Not sure'];
 
-router.get('/options', (req, res) => {
+router.get('/options', U.asyncRoute(async (req, res) => {
   res.json({
     categories: CATEGORIES,
     platforms: PLATFORMS,
-    currency_symbol: setting('currency_symbol'),
-    sla_hours: Number(setting('payment_window_hours')) || 24,
+    currency_symbol: await setting('currency_symbol'),
+    sla_hours: Number(await setting('payment_window_hours')) || 24,
   });
-});
+}));
 
 router.post('/', A.requireAuth, U.asyncRoute(async (req, res) => {
   const title = U.clean(req.body.title, 120);
@@ -33,18 +33,18 @@ router.post('/', A.requireAuth, U.asyncRoute(async (req, res) => {
   if (description.length < 30) {
     return res.status(400).json({ error: 'Describe the script in at least 30 characters so we can quote it properly.' });
   }
-  if (!A.throttle('custom:' + req.user.id, 5, 3600000)) {
+  if (!await A.throttle('custom:' + req.user.id, 5, 3600000)) {
     return res.status(429).json({ error: 'You have sent several requests already. Give us a chance to answer them.' });
   }
 
   const ref = U.makeRef('REQ');
-  run(
+  await run(
     `INSERT INTO custom_requests(ref, user_id, contact, title, category, platform, mc_version, budget_cents, deadline, description)
      VALUES(?,?,?,?,?,?,?,?,?,?)`,
     ref, req.user.id, contact, title, category, platform, mcVersion, budget, deadline, description
   );
 
-  const sym = setting('currency_symbol') || '$';
+  const sym = await setting('currency_symbol') || '$';
   const body = [
     `NEW CUSTOM SCRIPT REQUEST  -  ${ref}`,
     '',
@@ -62,22 +62,22 @@ router.post('/', A.requireAuth, U.asyncRoute(async (req, res) => {
   ].join('\n');
 
   const fanout = await N.alertAdmins(`[BlockForge] Custom request ${ref} - ${title}`, body, '/custom.html');
-  N.notifyUser(req.user.id, 'custom', 'Request received - ' + ref,
+  await N.notifyUser(req.user.id, 'custom', 'Request received - ' + ref,
     'Our team has your brief and will come back with a quote.', '/custom.html#mine');
-  audit(req.user, 'custom.created', ref, { title, fanout });
+  await audit(req.user, 'custom.created', ref, { title, fanout });
 
   res.json({ ref, notified: fanout, message: 'Your brief is with the team. Expect a quote by email.' });
 }));
 
-router.get('/mine', A.requireAuth, (req, res) => {
+router.get('/mine', A.requireAuth, U.asyncRoute(async (req, res) => {
   res.json({
-    requests: all(
+    requests: await all(
       `SELECT ref, title, category, platform, mc_version, budget_cents, deadline, description,
               status, quote_cents, admin_note, created_at
        FROM custom_requests WHERE user_id = ? ORDER BY id DESC`,
       req.user.id
     ),
   });
-});
+}));
 
 module.exports = router;

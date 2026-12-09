@@ -1,16 +1,27 @@
 'use strict';
 const path = require('path');
 const fs = require('fs');
-const { DatabaseSync } = require('node:sqlite');
+const { AsyncLocalStorage } = require('node:async_hooks');
+const { pathToFileURL } = require('node:url');
+const { createClient } = require('@libsql/client');
+const { createClient: createHttpClient } = require('@libsql/client/http');
 
-const DATA_DIR = path.join(__dirname, '..', 'data');
-fs.mkdirSync(DATA_DIR, { recursive: true });
+const SAFEPAY_SANDBOX = process.env.SAFEPAY_SANDBOX === '1';
+const DATA_DIR = path.join(__dirname, '..', 'data', SAFEPAY_SANDBOX ? 'safepay-sandbox' : '');
+const STORAGE_DIR = SAFEPAY_SANDBOX ? DATA_DIR : path.join(__dirname, '..', 'storage');
+const databaseUrl = process.env.TURSO_DATABASE_URL;
+const databaseToken = process.env.TURSO_AUTH_TOKEN;
+const remoteDatabase = Boolean(databaseUrl);
+if (process.env.VERCEL && (!databaseUrl || !databaseToken || !/^(libsql|https):\/\//.test(databaseUrl))) {
+  throw new Error('Vercel requires TURSO_DATABASE_URL and TURSO_AUTH_TOKEN.');
+}
+if (!remoteDatabase) fs.mkdirSync(DATA_DIR, { recursive: true });
+const db = remoteDatabase
+  ? createHttpClient({ url: databaseUrl, authToken: databaseToken })
+  : createClient({ url: pathToFileURL(path.join(DATA_DIR, 'blockforge.db')).href });
+const transactions = new AsyncLocalStorage();
 
-const db = new DatabaseSync(path.join(DATA_DIR, 'blockforge.db'));
-db.exec('PRAGMA journal_mode = WAL');
-db.exec('PRAGMA foreign_keys = ON');
-
-db.exec(`
+const schema = `
 CREATE TABLE IF NOT EXISTS users (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   username    TEXT NOT NULL UNIQUE,
@@ -31,6 +42,12 @@ CREATE TABLE IF NOT EXISTS sessions (
   scope       TEXT NOT NULL DEFAULT 'customer',   -- customer | admin
   created_at  TEXT NOT NULL DEFAULT (datetime('now')),
   expires_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS rate_limits (
+  key        TEXT PRIMARY KEY,
+  attempts   INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS scripts (
@@ -97,6 +114,11 @@ CREATE TABLE IF NOT EXISTS order_items (
   script_id   INTEGER NOT NULL REFERENCES scripts(id) ON DELETE CASCADE,
   title       TEXT NOT NULL,
   price_cents INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS safepay_payments (
+  order_id INTEGER PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
+  tracker  TEXT NOT NULL UNIQUE
 );
 
 CREATE TABLE IF NOT EXISTS entitlements (
@@ -216,24 +238,58 @@ CREATE INDEX IF NOT EXISTS idx_posts_created ON posts(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_tags_tag      ON post_tags(tag);
 CREATE INDEX IF NOT EXISTS idx_notif_user    ON notifications(user_id, seen);
 CREATE INDEX IF NOT EXISTS idx_sessions_exp  ON sessions(expires_at);
-`);
+CREATE INDEX IF NOT EXISTS idx_rate_limits_exp ON rate_limits(expires_at);
+`;
 
 /* ---------- tiny query helpers ---------- */
-const all = (sql, ...p) => db.prepare(sql).all(...p);
-const get = (sql, ...p) => db.prepare(sql).get(...p);
-const run = (sql, ...p) => db.prepare(sql).run(...p);
-const tx = (fn) => {
-  db.exec('BEGIN');
-  try { const r = fn(); db.exec('COMMIT'); return r; }
-  catch (e) { db.exec('ROLLBACK'); throw e; }
-};
+let initialization;
+function initialize() {
+  initialization ??= db.executeMultiple(schema).catch((error) => {
+    initialization = undefined;
+    throw error;
+  });
+  return initialization;
+}
+async function execute(sql, args) {
+  const transaction = transactions.getStore();
+  if (!transaction) await initialize();
+  return (transaction || db).execute({ sql, args });
+}
+async function all(sql, ...args) {
+  return (await execute(sql, args)).rows;
+}
+async function get(sql, ...args) {
+  return (await all(sql, ...args))[0];
+}
+async function run(sql, ...args) {
+  const { rowsAffected, lastInsertRowid } = await execute(sql, args);
+  return { changes: rowsAffected, lastInsertRowid };
+}
+async function tx(fn) {
+  await initialize();
+  const transaction = await db.transaction('write');
+  try {
+    const result = await transactions.run(transaction, fn);
+    await transaction.commit();
+    return result;
+  } catch (error) {
+    try {
+      await transaction.rollback();
+    } catch {
+      // Preserve the original failure if the remote transaction is already closed.
+    }
+    throw error;
+  } finally {
+    transaction.close();
+  }
+}
 
 /* ---------- settings ---------- */
 const DEFAULT_SETTINGS = {
   site_name: 'BlockForge',
   site_tagline: 'Premium Minecraft scripts, forged block by block.',
-  currency: 'USD',
-  currency_symbol: '$',
+  currency: SAFEPAY_SANDBOX ? 'PKR' : 'USD',
+  currency_symbol: SAFEPAY_SANDBOX ? 'PKR ' : '$',
   payment_window_hours: '24',
   support_channel: 'https://discord.gg/blockforge',
   payment_methods: JSON.stringify([
@@ -261,30 +317,30 @@ const DEFAULT_SETTINGS = {
   smtp_host: '', smtp_port: '587', smtp_user: '', smtp_pass: '', smtp_from: '',
 };
 
-function setting(key, fallback) {
-  const row = get('SELECT value FROM settings WHERE key = ?', key);
+async function setting(key, fallback) {
+  const row = await get('SELECT value FROM settings WHERE key = ?', key);
   if (row) return row.value;
   if (key in DEFAULT_SETTINGS) return DEFAULT_SETTINGS[key];
   return fallback === undefined ? '' : fallback;
 }
-function setSetting(key, value) {
-  run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', key, String(value));
+async function setSetting(key, value) {
+  await run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', key, String(value));
 }
-function allSettings() {
+async function allSettings() {
   const out = { ...DEFAULT_SETTINGS };
-  for (const r of all('SELECT key, value FROM settings')) out[r.key] = r.value;
+  for (const r of await all('SELECT key, value FROM settings')) out[r.key] = r.value;
   return out;
 }
-function paymentMethods() {
-  try { return JSON.parse(setting('payment_methods')); } catch { return []; }
+async function paymentMethods() {
+  try { return JSON.parse(await setting('payment_methods')); } catch { return []; }
 }
 
-function audit(actor, action, target, meta) {
-  run(
+async function audit(actor, action, target, meta) {
+  await run(
     'INSERT INTO audit_log(actor_id, actor_name, action, target, meta) VALUES(?,?,?,?,?)',
     actor ? actor.id : null, actor ? actor.username : 'system', action, String(target || ''),
     typeof meta === 'string' ? meta : JSON.stringify(meta || {})
   );
 }
 
-module.exports = { db, all, get, run, tx, setting, setSetting, allSettings, paymentMethods, audit, DATA_DIR };
+module.exports = { db, all, get, run, tx, setting, setSetting, allSettings, paymentMethods, audit, remoteDatabase, STORAGE_DIR, SAFEPAY_SANDBOX };

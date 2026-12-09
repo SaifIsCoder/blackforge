@@ -26,8 +26,8 @@ Or double-click `start.bat` (Windows) / run `./start.sh` (macOS, Linux), which d
 | Shop | http://localhost:3000 |
 | Admin dashboard | http://localhost:3000/vault-7f3a91 |
 
-Node 22.5+ required (uses the built-in `node:sqlite`). Only two dependencies: `express` and
-`nodemailer`. No build step, no bundler, no native compilation.
+Node 22.5+ required. For Vercel, follow the [deployment guide](VERCEL.md) to connect persistent
+storage, create your admin and configure the Safepay Sandbox webhook.
 
 ### Demo accounts
 
@@ -43,6 +43,27 @@ Any seeded customer works with `demo1234` — `EnderQueenX`, `RedstoneRae`, `Dia
 npm run reset   # wipe and re-seed for a clean demo
 npm run smoke   # 40 end-to-end checks against a running server
 ```
+
+### Safepay Sandbox checkout
+
+Create a sandbox merchant account and set `SAFEPAY_API_KEY`, `SAFEPAY_MERCHANT_SECRET`,
+`SAFEPAY_WEBHOOK_SECRET`, and `SAFEPAY_RETURN_ORIGIN` in your local `.env` or deployment
+environment. Use the storefront's HTTPS origin for returns. Register
+`https://your-store.example/api/payments/safepay/webhook` in Safepay's sandbox dashboard.
+The webhook must be reachable by Safepay and verifies the signature with your webhook secret.
+[Safepay Sandbox API settings](https://sandbox.api.getsafepay.com/dashboard/developers/api)
+
+```bash
+npm ci
+SAFEPAY_SANDBOX=1 npm run seed
+SAFEPAY_SANDBOX=1 npm run dev
+```
+
+Sign in as a customer, add a script to the cart, then choose **Continue to Safepay** and
+**Pay with Safepay**. Complete the provider's sandbox checkout with a Safepay test card.
+The signed payment confirmation unlocks the ZIP on the order page and in the customer's Library.
+Sandbox orders use PKR and store their data and files under `data/safepay-sandbox/`.
+The app uses Safepay's sandbox host for this integration.
 
 ---
 

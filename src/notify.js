@@ -9,18 +9,18 @@ const env = process.env;
 let transporter = null;
 let transporterKey = '';
 
-function smtpConfig() {
+async function smtpConfig() {
   return {
-    host: env.SMTP_HOST || setting('smtp_host'),
-    port: Number(env.SMTP_PORT || setting('smtp_port') || 587),
-    user: env.SMTP_USER || setting('smtp_user'),
-    pass: env.SMTP_PASS || setting('smtp_pass'),
-    from: env.SMTP_FROM || setting('smtp_from') || 'BlockForge <no-reply@blockforge.local>',
+    host: env.SMTP_HOST || await setting('smtp_host'),
+    port: Number(env.SMTP_PORT || await setting('smtp_port') || 587),
+    user: env.SMTP_USER || await setting('smtp_user'),
+    pass: env.SMTP_PASS || await setting('smtp_pass'),
+    from: env.SMTP_FROM || await setting('smtp_from') || 'BlockForge <no-reply@blockforge.local>',
   };
 }
 
-function getTransport() {
-  const c = smtpConfig();
+async function getTransport() {
+  const c = await smtpConfig();
   if (!c.host || !c.user) return null;
   const key = `${c.host}:${c.port}:${c.user}`;
   if (transporter && transporterKey === key) return transporter;
@@ -34,44 +34,44 @@ function getTransport() {
   return transporter;
 }
 
-function queue(channel, target, subject, body) {
-  const r = run(
+async function queue(channel, target, subject, body) {
+  const r = await run(
     'INSERT INTO outbox(channel, target, subject, body, status) VALUES(?,?,?,?,?)',
     channel, String(target || ''), subject || '', body || '', 'queued'
   );
   return Number(r.lastInsertRowid);
 }
-function mark(id, status, error) {
-  run("UPDATE outbox SET status = ?, error = ?, sent_at = datetime('now') WHERE id = ?",
+async function mark(id, status, error) {
+  await run("UPDATE outbox SET status = ?, error = ?, sent_at = datetime('now') WHERE id = ?",
     status, error ? String(error).slice(0, 400) : '', id);
 }
 
 async function sendEmail(to, subject, text, html) {
   if (!to) return;
-  const id = queue('email', to, subject, text);
-  const t = getTransport();
-  if (!t) { mark(id, 'simulated', 'No SMTP configured - logged only'); return; }
+  const id = await queue('email', to, subject, text);
+  const t = await getTransport();
+  if (!t) { await mark(id, 'simulated', 'No SMTP configured - logged only'); return; }
   try {
-    await t.sendMail({ from: smtpConfig().from, to, subject, text, html: html || undefined });
-    mark(id, 'sent', '');
+    await t.sendMail({ from: (await smtpConfig()).from, to, subject, text, html: html || undefined });
+    await mark(id, 'sent', '');
   } catch (e) {
-    mark(id, 'failed', e.message);
+    await mark(id, 'failed', e.message);
   }
 }
 
 async function sendWhatsApp(to, text) {
   if (!to) return;
-  const id = queue('whatsapp', to, '', text);
-  const provider = (env.WHATSAPP_PROVIDER || setting('whatsapp_provider') || 'none').toLowerCase();
+  const id = await queue('whatsapp', to, '', text);
+  const provider = (env.WHATSAPP_PROVIDER || await setting('whatsapp_provider') || 'none').toLowerCase();
   const num = String(to).replace(/[^\d+]/g, '');
   try {
     if (provider === 'callmebot') {
-      const key = env.CALLMEBOT_KEY || setting('callmebot_key');
+      const key = env.CALLMEBOT_KEY || await setting('callmebot_key');
       if (!key) throw new Error('CALLMEBOT_KEY missing');
       const url = `https://api.callmebot.com/whatsapp.php?phone=${encodeURIComponent(num)}&text=${encodeURIComponent(text)}&apikey=${encodeURIComponent(key)}`;
       const r = await fetch(url);
       if (!r.ok) throw new Error('HTTP ' + r.status);
-      mark(id, 'sent', '');
+      await mark(id, 'sent', '');
     } else if (provider === 'meta') {
       const token = env.META_WA_TOKEN, phoneId = env.META_WA_PHONE_ID;
       if (!token || !phoneId) throw new Error('META_WA_TOKEN / META_WA_PHONE_ID missing');
@@ -81,7 +81,7 @@ async function sendWhatsApp(to, text) {
         body: JSON.stringify({ messaging_product: 'whatsapp', to: num.replace(/^\+/, ''), type: 'text', text: { body: text } }),
       });
       if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + (await r.text()).slice(0, 200));
-      mark(id, 'sent', '');
+      await mark(id, 'sent', '');
     } else if (provider === 'twilio') {
       const sid = env.TWILIO_SID, tok = env.TWILIO_TOKEN, from = env.TWILIO_WA_FROM;
       if (!sid || !tok || !from) throw new Error('TWILIO_SID / TWILIO_TOKEN / TWILIO_WA_FROM missing');
@@ -95,35 +95,35 @@ async function sendWhatsApp(to, text) {
         body,
       });
       if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + (await r.text()).slice(0, 200));
-      mark(id, 'sent', '');
+      await mark(id, 'sent', '');
     } else {
-      mark(id, 'simulated', 'No WhatsApp provider configured - logged only');
+      await mark(id, 'simulated', 'No WhatsApp provider configured - logged only');
     }
   } catch (e) {
-    mark(id, 'failed', e.message);
+    await mark(id, 'failed', e.message);
   }
 }
 
 /* In-app bell notification. */
-function notifyUser(userId, kind, title, body, link) {
-  run('INSERT INTO notifications(user_id, kind, title, body, link) VALUES(?,?,?,?,?)',
+async function notifyUser(userId, kind, title, body, link) {
+  await run('INSERT INTO notifications(user_id, kind, title, body, link) VALUES(?,?,?,?,?)',
     userId, kind, title, body || '', link || '');
 }
 
-function adminTargets() {
-  const admins = all("SELECT username, email, whatsapp FROM users WHERE role='admin' AND banned=0");
+async function adminTargets() {
+  const admins = await all("SELECT username, email, whatsapp FROM users WHERE role='admin' AND banned=0");
   const emails = new Set(admins.map((a) => a.email).filter(Boolean));
   const phones = new Set(admins.map((a) => a.whatsapp).filter(Boolean));
-  for (const e of String(setting('notify_emails') || '').split(/[,\s]+/)) if (e) emails.add(e);
-  for (const p of String(setting('notify_whatsapp') || '').split(/[,\s]+/)) if (p) phones.add(p);
+  for (const e of String(await setting('notify_emails') || '').split(/[,\s]+/)) if (e) emails.add(e);
+  for (const p of String(await setting('notify_whatsapp') || '').split(/[,\s]+/)) if (p) phones.add(p);
   return { admins, emails: [...emails], phones: [...phones] };
 }
 
 /* Fan out one alert to every admin: e-mail + WhatsApp + in-app bell. */
 async function alertAdmins(subject, text, link) {
-  const { admins, emails, phones } = adminTargets();
-  for (const a of all("SELECT id FROM users WHERE role='admin' AND banned=0")) {
-    notifyUser(a.id, 'admin', subject, text.split('\n')[0], link || '/');
+  const { admins, emails, phones } = await adminTargets();
+  for (const a of await all("SELECT id FROM users WHERE role='admin' AND banned=0")) {
+    await notifyUser(a.id, 'admin', subject, text.split('\n')[0], link || '/');
   }
   const html = `<pre style="font:14px/1.5 ui-monospace,Consolas,monospace">${text
     .replace(/&/g, '&amp;').replace(/</g, '&lt;')}</pre>`;

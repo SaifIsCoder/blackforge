@@ -17,8 +17,8 @@ function makeRef(prefix) {
 const money = (cents, sym = '$') => sym + (cents / 100).toFixed(2);
 
 /* Sales expire on their own: flip the flag once the window closes. */
-function expireSales() {
-  run("UPDATE scripts SET on_sale = 0 WHERE on_sale = 1 AND sale_ends IS NOT NULL AND sale_ends <= datetime('now')");
+async function expireSales() {
+  await run("UPDATE scripts SET on_sale = 0 WHERE on_sale = 1 AND sale_ends IS NOT NULL AND sale_ends <= datetime('now')");
 }
 
 function isOnSale(s) {
@@ -37,9 +37,9 @@ function maskEmail(email) {
   return `${head}${'*'.repeat(Math.max(3, name.length - 2))}${tail}@${domain}`;
 }
 
-function scriptRow(s, extra = {}) {
+async function scriptRow(s, extra = {}) {
   if (!s) return null;
-  const stats = get(
+  const stats = await get(
     'SELECT COUNT(*) n, COALESCE(AVG(rating), 0) avg FROM reviews WHERE script_id = ? AND hidden = 0',
     s.id
   );
@@ -68,7 +68,7 @@ function scriptRow(s, extra = {}) {
     discount_pct: sale ? Math.round((1 - s.sale_cents / s.price_cents) * 100) : 0,
     rating: Math.round(stats.avg * 10) / 10,
     review_count: stats.n,
-    features: all('SELECT icon, title, body FROM features WHERE script_id = ? ORDER BY sort, id', s.id),
+    features: await all('SELECT icon, title, body FROM features WHERE script_id = ? ORDER BY sort, id', s.id),
     created_at: s.created_at,
     updated_at: s.updated_at,
     ...extra,
@@ -81,9 +81,9 @@ function extractTags(body) {
   return [...new Set(found.map((t) => t.slice(1).toLowerCase()))].slice(0, 8);
 }
 
-function ownsScript(userId, scriptId) {
+async function ownsScript(userId, scriptId) {
   if (!userId) return false;
-  const e = get('SELECT locked FROM entitlements WHERE user_id = ? AND script_id = ?', userId, scriptId);
+  const e = await get('SELECT locked FROM entitlements WHERE user_id = ? AND script_id = ?', userId, scriptId);
   return !!e && !e.locked;
 }
 
