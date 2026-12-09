@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shop - %SITE%</title>
+<link rel="icon" href="/assets/tex/grass_top.svg">
+<link rel="stylesheet" href="/css/mc.css">
+</head>
+<body>
+<div id="site-header"></div>
+
+<main class="wrap section">
+  <div class="section-head">
+    <div>
+      <span class="kicker">The shop</span>
+      <h1 style="margin:0">Every script we make</h1>
+      <p class="muted" style="margin:8px 0 0">One-off price. Source included. Updates for the life of the script.</p>
+    </div>
+  </div>
+
+  <div class="panel" style="margin-bottom:22px">
+    <div class="row" style="align-items:flex-end">
+      <div class="field grow" style="margin:0;min-width:220px">
+        <span class="label">Search</span>
+        <input type="search" id="q" placeholder="anti-cheat, economy, quests...">
+      </div>
+      <div class="field" style="margin:0;min-width:190px">
+        <span class="label">Sort by</span>
+        <select id="sort">
+          <option value="featured">Featured first</option>
+          <option value="popular">Most downloaded</option>
+          <option value="newest">Newest</option>
+          <option value="price_low">Price: low to high</option>
+          <option value="price_high">Price: high to low</option>
+        </select>
+      </div>
+      <label class="check" style="margin-bottom:10px"><input type="checkbox" id="saleOnly"> <span>On sale only</span></label>
+    </div>
+    <hr class="mc">
+    <div id="cats" class="row tight"></div>
+  </div>
+
+  <div class="spread" style="margin-bottom:14px">
+    <span class="muted" id="count"></span>
+    <span class="muted" style="font-size:14px">Prices in <span id="curr">USD</span></span>
+  </div>
+
+  <div class="grid cards" id="list"><div class="loader">Loading the shop</div></div>
+</main>
+
+<div id="site-footer"></div>
+<script src="/js/app.js"></script>
+<script src="/js/shop.js"></script>
+</body>
+</html>

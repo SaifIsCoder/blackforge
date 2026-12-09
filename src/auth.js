@@ -1,0 +1,139 @@
+'use strict';
+const crypto = require('crypto');
+const { all, get, run } = require('./db');
+
+const CUSTOMER_COOKIE = 'bf_sess';
+const ADMIN_COOKIE = 'bf_adm';
+const DAY = 86400000;
+
+/* ---------- passwords (scrypt, no native deps) ---------- */
+function hashPassword(plain) {
+  const salt = crypto.randomBytes(16);
+  const key = crypto.scryptSync(String(plain), salt, 64, { N: 16384, r: 8, p: 1 });
+  return 's1$' + salt.toString('hex') + '$' + key.toString('hex');
+}
+function verifyPassword(plain, stored) {
+  try {
+    const [v, saltHex, keyHex] = String(stored).split('$');
+    if (v !== 's1') return false;
+    const key = crypto.scryptSync(String(plain), Buffer.from(saltHex, 'hex'), 64, { N: 16384, r: 8, p: 1 });
+    return crypto.timingSafeEqual(key, Buffer.from(keyHex, 'hex'));
+  } catch { return false; }
+}
+
+/* ---------- cookies ---------- */
+function parseCookies(req) {
+  const out = {};
+  const raw = req.headers.cookie;
+  if (!raw) return out;
+  for (const part of raw.split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+function setCookie(res, name, value, maxAgeMs) {
+  const bits = [
+    `${name}=${encodeURIComponent(value)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${Math.floor(maxAgeMs / 1000)}`,
+  ];
+  if (process.env.SECURE_COOKIES === '1') bits.push('Secure');
+  appendCookie(res, bits.join('; '));
+}
+function clearCookie(res, name) {
+  appendCookie(res, `${name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+}
+function appendCookie(res, str) {
+  const prev = res.getHeader('Set-Cookie');
+  res.setHeader('Set-Cookie', prev ? [].concat(prev, str) : [str]);
+}
+
+/* ---------- sessions ---------- */
+function createSession(res, user, scope) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  const days = scope === 'admin' ? 1 : 30;
+  run(
+    "INSERT INTO sessions(token, user_id, scope, expires_at) VALUES(?,?,?, datetime('now', ?))",
+    token, user.id, scope, `+${days} days`
+  );
+  setCookie(res, scope === 'admin' ? ADMIN_COOKIE : CUSTOMER_COOKIE, token, days * DAY);
+  return token;
+}
+function destroySession(req, res, scope) {
+  const name = scope === 'admin' ? ADMIN_COOKIE : CUSTOMER_COOKIE;
+  const token = parseCookies(req)[name];
+  if (token) run('DELETE FROM sessions WHERE token = ?', token);
+  clearCookie(res, name);
+}
+function userFromToken(token, scope) {
+  if (!token) return null;
+  const row = get(
+    `SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
+     WHERE s.token = ? AND s.scope = ? AND s.expires_at > datetime('now')`,
+    token, scope
+  );
+  if (!row || row.banned) return null;
+  return row;
+}
+
+/* Attaches req.user (customer scope) and req.admin (admin scope). */
+function attachUser(req, res, next) {
+  const c = parseCookies(req);
+  req.cookiesParsed = c;
+  req.user = userFromToken(c[CUSTOMER_COOKIE], 'customer');
+  const adm = userFromToken(c[ADMIN_COOKIE], 'admin');
+  req.admin = adm && adm.role === 'admin' ? adm : null;
+  next();
+}
+
+const requireAuth = (req, res, next) =>
+  req.user ? next() : res.status(401).json({ error: 'You must be signed in.' });
+
+const requireAdmin = (req, res, next) =>
+  req.admin ? next() : res.status(404).json({ error: 'Not found.' });
+
+const requirePrimary = (req, res, next) =>
+  req.admin && req.admin.is_primary
+    ? next()
+    : res.status(403).json({ error: 'Only the primary admin can do this.' });
+
+/* ---------- brute-force guard ---------- */
+const attempts = new Map();
+function throttle(key, max, windowMs) {
+  const now = Date.now();
+  const rec = attempts.get(key);
+  if (!rec || now - rec.start > windowMs) {
+    attempts.set(key, { start: now, n: 1 });
+    return true;
+  }
+  rec.n++;
+  return rec.n <= max;
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of attempts) if (now - v.start > 900000) attempts.delete(k);
+  try { run("DELETE FROM sessions WHERE expires_at <= datetime('now')"); } catch {}
+}, 300000).unref();
+
+function publicUser(u) {
+  if (!u) return null;
+  return {
+    id: u.id, username: u.username, email: u.email, role: u.role,
+    is_primary: !!u.is_primary, skin: u.skin, bio: u.bio,
+    whatsapp: u.whatsapp, created_at: u.created_at,
+  };
+}
+function adminRecipients() {
+  return all("SELECT id, username, email, whatsapp FROM users WHERE role = 'admin' AND banned = 0");
+}
+
+module.exports = {
+  hashPassword, verifyPassword, parseCookies, setCookie, clearCookie,
+  createSession, destroySession, attachUser,
+  requireAuth, requireAdmin, requirePrimary, throttle,
+  publicUser, adminRecipients, CUSTOMER_COOKIE, ADMIN_COOKIE,
+};

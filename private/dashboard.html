@@ -1,0 +1,854 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<title>Command Block</title>
+<link rel="icon" href="/assets/tex/redstone.svg">
+<link rel="stylesheet" href="/css/mc.css">
+<style>
+  body {
+    background-image: linear-gradient(rgba(6,6,9,.9), rgba(6,6,9,.96)), url('/assets/tex/obsidian.svg');
+  }
+  .adm-top {
+    position: sticky; top: 0; z-index: 30;
+    background: #0d0d11; border-bottom: 3px solid var(--outline);
+    padding: 12px 0; box-shadow: 0 4px 0 rgba(0,0,0,.5);
+  }
+  .layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 20px; align-items: start; }
+  .sidenav { position: sticky; top: 92px; }
+  .sidenav button {
+    display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+    padding: 12px; margin-bottom: 6px; cursor: pointer; border: 0;
+    background: rgba(0,0,0,.3); color: var(--ink-dim);
+    font-family: var(--font-pixel); font-weight: 700; font-size: 15px; letter-spacing: .01em; text-shadow: var(--shadow-text);
+    box-shadow: inset 0 0 0 2px rgba(255,255,255,.05);
+  }
+  .sidenav button:hover { background: rgba(0,0,0,.5); color: #fff; }
+  .sidenav button.active { background: rgba(192,38,38,.2); color: #fff; box-shadow: inset 0 0 0 2px var(--redstone); }
+  .sidenav button img { width: 20px; height: 20px; }
+  .sidenav .n { margin-left: auto; background: var(--redstone); color: #fff; padding: 3px 6px; font-size: 12px; font-family: var(--font-pixel); font-weight: 700; }
+  .adm-row { padding: 14px; background: rgba(0,0,0,.3); box-shadow: inset 0 0 0 2px rgba(255,255,255,.05); margin-bottom: 11px; }
+  .login-wrap { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+  .mono { font-family: var(--font-body); font-size: 14px; line-height: 1.6; color: var(--ink-dim); }
+  .split { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+  .ent-row { display: flex; gap: 10px; align-items: center; padding: 9px 11px; background: rgba(0,0,0,.3); margin-bottom: 7px; flex-wrap: wrap; }
+  @media (max-width: 860px) { .layout { grid-template-columns: 1fr; } .sidenav { position: static; display: grid; grid-template-columns: repeat(auto-fit, minmax(130px,1fr)); gap: 6px; } }
+</style>
+</head>
+<body>
+<div id="app"><div class="loader" style="padding:80px">Checking access</div></div>
+
+<script>
+(function () {
+  'use strict';
+  var BASE = '__ADMIN_BASE__';
+  var app = document.getElementById('app');
+  var me = null, overview = {}, SYM = '$';
+
+  /* ---------------- plumbing ---------------- */
+  async function A(path, opts) {
+    opts = opts || {};
+    var res = await fetch(BASE + '/api' + path, {
+      credentials: 'same-origin',
+      method: opts.method || 'GET',
+      headers: opts.body ? { 'Content-Type': 'application/json' } : {},
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+    });
+    var data = {};
+    try { data = await res.json(); } catch (e) {}
+    if (!res.ok) throw Object.assign(new Error(data.error || ('Request failed (' + res.status + ')')), { status: res.status });
+    return data;
+  }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  function money(c) { return SYM + (Number(c || 0) / 100).toFixed(2); }
+  function tex(n) { return '/assets/tex/' + (n || 'stone') + '.svg'; }
+  function ago(iso) {
+    if (!iso) return '';
+    var t = new Date(String(iso).replace(' ', 'T') + 'Z').getTime();
+    var s = Math.max(1, Math.floor((Date.now() - t) / 1000));
+    if (s < 60) return 'just now';
+    if (s < 3600) return Math.floor(s / 60) + 'm ago';
+    if (s < 86400) return Math.floor(s / 3600) + 'h ago';
+    return Math.floor(s / 86400) + 'd ago';
+  }
+  function toast(msg, kind) {
+    var host = document.getElementById('toasts');
+    if (!host) { host = document.createElement('div'); host.id = 'toasts'; document.body.appendChild(host); }
+    var el = document.createElement('div');
+    el.className = 'toast ' + (kind === 'err' ? 'err' : kind === 'info' ? 'info' : '');
+    el.innerHTML = '<span class="bar"></span><span>' + esc(msg) + '</span>';
+    host.appendChild(el);
+    setTimeout(function () { el.remove(); }, 4200);
+  }
+  function modal(html) {
+    var back = document.createElement('div');
+    back.className = 'modal-back';
+    back.innerHTML = '<div class="modal panel">' + html + '</div>';
+    function close() { back.remove(); }
+    back.addEventListener('mousedown', function (e) { if (e.target === back) close(); });
+    document.body.appendChild(back);
+    back.querySelectorAll('[data-close]').forEach(function (b) { b.onclick = close; });
+    return { el: back, close: close };
+  }
+  function ask(title, body, label) {
+    return new Promise(function (res) {
+      var m = modal('<h3>' + esc(title) + '</h3><p class="muted">' + esc(body) + '</p>' +
+        '<div class="row" style="justify-content:flex-end;margin-top:16px">' +
+        '<button class="btn ghost sm" data-no>Cancel</button>' +
+        '<button class="btn red sm" data-yes>' + esc(label || 'Confirm') + '</button></div>');
+      m.el.querySelector('[data-no]').onclick = function () { m.close(); res(false); };
+      m.el.querySelector('[data-yes]').onclick = function () { m.close(); res(true); };
+    });
+  }
+  function prompt2(title, fields) {
+    return new Promise(function (res) {
+      var m = modal('<h3>' + esc(title) + '</h3>' + fields.map(function (f) {
+        return '<div class="field"><span class="label">' + esc(f.label) + '</span>' +
+          (f.type === 'textarea'
+            ? '<textarea data-k="' + f.key + '">' + esc(f.value || '') + '</textarea>'
+            : f.type === 'select'
+              ? '<select data-k="' + f.key + '">' + f.options.map(function (o) {
+                  return '<option value="' + esc(o) + '"' + (o === f.value ? ' selected' : '') + '>' + esc(o) + '</option>';
+                }).join('') + '</select>'
+              : '<input type="' + (f.type || 'text') + '" data-k="' + f.key + '" value="' + esc(f.value || '') + '" placeholder="' + esc(f.placeholder || '') + '">')
+          + '</div>';
+      }).join('') +
+        '<div class="row" style="justify-content:flex-end;margin-top:10px">' +
+        '<button class="btn ghost sm" data-no>Cancel</button><button class="btn emerald sm" data-yes>Save</button></div>');
+      m.el.querySelector('[data-no]').onclick = function () { m.close(); res(null); };
+      m.el.querySelector('[data-yes]').onclick = function () {
+        var out = {};
+        m.el.querySelectorAll('[data-k]').forEach(function (i) { out[i.dataset.k] = i.value; });
+        m.close(); res(out);
+      };
+    });
+  }
+
+  /* ---------------- login ---------------- */
+  function renderLogin(err) {
+    app.innerHTML =
+      '<div class="login-wrap"><form class="panel" style="width:min(420px,100%)" id="lf">' +
+      '<div class="row tight" style="margin-bottom:16px">' +
+      '<span class="slot"><img src="' + tex('redstone') + '" alt=""></span>' +
+      '<div><h2 style="margin:0">Command Block</h2>' +
+      '<span class="muted" style="font-size:14.5px">Restricted terminal</span></div></div>' +
+      (err ? '<div class="notice err" style="margin-bottom:14px">' + esc(err) + '</div>' : '') +
+      '<div class="field"><span class="label">Operator</span><input type="text" id="u" autocomplete="off" required></div>' +
+      '<div class="field"><span class="label">Key</span><input type="password" id="p" autocomplete="off" required></div>' +
+      '<button class="btn red block lg" type="submit">Authenticate</button>' +
+      '<p class="muted" style="margin:14px 0 0;font-size:14px">This terminal is not linked from the public site. ' +
+      'Customer credentials are rejected here, and admin credentials are rejected on the public sign-in form.</p>' +
+      '</form></div>';
+    document.getElementById('lf').onsubmit = async function (e) {
+      e.preventDefault();
+      var btn = e.target.querySelector('button');
+      btn.disabled = true;
+      try {
+        var r = await A('/login', { method: 'POST', body: { identifier: document.getElementById('u').value, password: document.getElementById('p').value } });
+        me = r.admin;
+        boot();
+      } catch (ex) { renderLogin(ex.message); }
+    };
+  }
+
+  /* ---------------- shell ---------------- */
+  var TABS = [
+    { id: 'overview', label: 'Overview', icon: 'diamond' },
+    { id: 'orders', label: 'Orders', icon: 'gold', badge: 'pending_orders' },
+    { id: 'scripts', label: 'Scripts', icon: 'emerald' },
+    { id: 'sales', label: 'Sales', icon: 'redstone' },
+    { id: 'users', label: 'Users', icon: 'lapis' },
+    { id: 'requests', label: 'Requests', icon: 'amethyst', badge: 'new_requests' },
+    { id: 'community', label: 'Community', icon: 'grass_top' },
+    { id: 'settings', label: 'Settings', icon: 'iron' },
+    { id: 'logs', label: 'Logs', icon: 'bedrock' },
+  ];
+  var tab = 'overview';
+
+  function shell() {
+    app.innerHTML =
+      '<div class="adm-top"><div class="wrap row">' +
+      '<span class="slot sm"><img src="' + tex('redstone') + '" alt=""></span>' +
+      '<div><b class="pixel" style="font-size:16px">BlockForge Command Block</b>' +
+      '<div class="muted" style="font-size:14px">' + esc(me.username) +
+      (me.is_primary ? ' &middot; <span style="color:var(--gold-hi)">primary admin</span>' : ' &middot; staff admin') + '</div></div>' +
+      '<span class="grow"></span>' +
+      '<a class="btn ghost sm" href="/" target="_blank">View shop</a>' +
+      '<button class="btn red sm" id="out">Sign out</button>' +
+      '</div></div>' +
+      '<div class="wrap" style="padding:20px 0 60px"><div class="layout">' +
+      '<nav class="sidenav" id="nav"></nav><div id="view"><div class="loader">Loading</div></div>' +
+      '</div></div>';
+    document.getElementById('out').onclick = async function () {
+      await A('/logout', { method: 'POST' });
+      location.reload();
+    };
+    renderNav();
+  }
+
+  function renderNav() {
+    document.getElementById('nav').innerHTML = TABS.map(function (t) {
+      var n = t.badge ? (overview[t.badge] || 0) : 0;
+      return '<button data-t="' + t.id + '" class="' + (t.id === tab ? 'active' : '') + '">' +
+        '<img src="' + tex(t.icon) + '" alt="">' + t.label +
+        (n ? '<span class="n">' + n + '</span>' : '') + '</button>';
+    }).join('');
+    document.querySelectorAll('[data-t]').forEach(function (b) {
+      b.onclick = function () { tab = b.dataset.t; renderNav(); render(); };
+    });
+  }
+
+  async function render() {
+    var v = document.getElementById('view');
+    v.innerHTML = '<div class="loader">Loading</div>';
+    try {
+      if (tab === 'overview') await viewOverview(v);
+      else if (tab === 'orders') await viewOrders(v);
+      else if (tab === 'scripts') await viewScripts(v);
+      else if (tab === 'sales') await viewSales(v);
+      else if (tab === 'users') await viewUsers(v);
+      else if (tab === 'requests') await viewRequests(v);
+      else if (tab === 'community') await viewCommunity(v);
+      else if (tab === 'settings') await viewSettings(v);
+      else if (tab === 'logs') await viewLogs(v);
+    } catch (e) {
+      if (e.status === 404 || e.status === 401) { me = null; renderLogin('Session expired.'); return; }
+      v.innerHTML = '<div class="notice err">' + esc(e.message) + '</div>';
+    }
+  }
+
+  /* ---------------- overview ---------------- */
+  async function viewOverview(v) {
+    overview = await A('/overview');
+    renderNav();
+    var cards = [
+      ['Awaiting verification', overview.pending_orders, overview.pending_orders ? 'red' : 'grey'],
+      ['Awaiting payment', overview.awaiting_payment, 'grey'],
+      ['New custom requests', overview.new_requests, overview.new_requests ? 'gold' : 'grey'],
+      ['Scripts live', overview.scripts, 'grey'],
+      ['On sale', overview.on_sale, 'grey'],
+      ['Customers', overview.customers, 'grey'],
+      ['Admins', overview.admins, 'grey'],
+      ['Community posts', overview.posts, 'grey'],
+    ];
+    v.innerHTML =
+      '<div class="split" style="margin-bottom:18px">' +
+      cards.map(function (c) {
+        return '<div class="panel stat"><span class="n">' + esc(String(c[1])) + '</span><span class="l">' + esc(c[0]) + '</span></div>';
+      }).join('') + '</div>' +
+      '<div class="split">' +
+      '<div class="panel"><h3 class="panel-title">Revenue</h3>' +
+      '<div class="spread" style="margin-bottom:10px"><span class="muted">All time</span><span class="price">' + money(overview.revenue_cents) + '</span></div>' +
+      '<div class="spread"><span class="muted">Last 30 days</span><span class="price">' + money(overview.revenue_30d) + '</span></div>' +
+      '<hr class="mc"><h4 style="margin:0 0 10px">Best sellers</h4>' +
+      (overview.top.length ? overview.top.map(function (t) {
+        return '<div class="spread" style="font-size:15.5px;margin-bottom:7px"><span>' + esc(t.title) + '</span><b>' + t.sales + '</b></div>';
+      }).join('') : '<p class="muted">No sales yet.</p>') + '</div>' +
+      '<div class="panel"><h3 class="panel-title">Recent activity</h3>' +
+      (overview.recent_audit.length ? overview.recent_audit.map(function (a) {
+        return '<div class="mono" style="margin-bottom:7px"><b>' + esc(a.actor_name) + '</b> ' + esc(a.action) +
+          ' <span class="muted">' + esc(a.target) + ' &middot; ' + ago(a.created_at) + '</span></div>';
+      }).join('') : '<p class="muted">Nothing yet.</p>') + '</div>' +
+      '</div>' +
+      (overview.pending_orders ? '<div class="notice warn" style="margin-top:18px"><b>' + overview.pending_orders +
+        ' order(s) are waiting for verification.</b> Customers were told they would be unlocked within 24 hours. ' +
+        '<button class="btn gold sm" id="goOrders" style="margin-left:10px">Open orders</button></div>' : '');
+    var g = document.getElementById('goOrders');
+    if (g) g.onclick = function () { tab = 'orders'; renderNav(); render(); };
+  }
+
+  /* ---------------- orders ---------------- */
+  var orderFilter = 'awaiting_verification';
+  async function viewOrders(v) {
+    var data = await A('/orders?status=' + orderFilter);
+    var P = {
+      awaiting_payment: ['gold', 'AWAITING PAYMENT'], awaiting_verification: ['blue', 'VERIFY THIS'],
+      paid: ['green', 'UNLOCKED'], rejected: ['red', 'REJECTED'], cancelled: ['grey', 'CANCELLED'],
+    };
+    v.innerHTML =
+      '<div class="spread" style="margin-bottom:16px"><h2 style="margin:0">Orders</h2>' +
+      '<select id="of" style="width:auto;min-width:210px">' +
+      ['awaiting_verification', 'awaiting_payment', 'paid', 'rejected', 'cancelled', 'all'].map(function (s) {
+        return '<option value="' + s + '"' + (s === orderFilter ? ' selected' : '') + '>' + s.replace(/_/g, ' ') + '</option>';
+      }).join('') + '</select></div>' +
+      (data.orders.length ? data.orders.map(function (o) {
+        var p = P[o.status] || P.awaiting_payment;
+        return '<div class="adm-row">' +
+          '<div class="spread" style="margin-bottom:10px">' +
+          '<div><b class="pixel" style="font-size:16px;color:var(--gold-hi)">' + esc(o.ref) + '</b>' +
+          '<div class="mono muted">' + esc(o.user.username) + ' &lt;' + esc(o.user.email) + '&gt; &middot; ' + esc(o.method) +
+          ' &middot; placed ' + ago(o.created_at) + (o.claimed_at ? ' &middot; reported ' + ago(o.claimed_at) : '') + '</div></div>' +
+          '<div class="row tight"><span class="price">' + money(o.total_cents) + '</span><span class="pill ' + p[0] + '">' + p[1] + '</span></div></div>' +
+          '<div class="mono" style="margin-bottom:8px">' + o.items.map(function (i) { return esc(i.title) + ' (' + money(i.price_cents) + ')'; }).join(' + ') + '</div>' +
+          (o.txn_ref ? '<div class="mono muted">TXN: ' + esc(o.txn_ref) + '</div>' : '') +
+          (o.note ? '<div class="mono muted">Note: ' + esc(o.note) + '</div>' : '') +
+          (o.admin_note ? '<div class="mono muted">Admin note: ' + esc(o.admin_note) + '</div>' : '') +
+          '<div class="row tight" style="margin-top:11px">' +
+          (o.proof_file ? '<a class="btn sm lapis" href="' + BASE + '/api/orders/' + encodeURIComponent(o.ref) + '/proof" target="_blank">View receipt</a>' : '') +
+          (o.status !== 'paid' ? '<button class="btn emerald sm" data-verify="' + esc(o.ref) + '">Verify &amp; unlock</button>' : '') +
+          (o.status === 'awaiting_verification' ? '<button class="btn red sm" data-reject="' + esc(o.ref) + '">Reject</button>' : '') +
+          '</div></div>';
+      }).join('') : '<div class="panel empty"><h3>No orders with that status</h3></div>');
+
+    document.getElementById('of').onchange = function (e) { orderFilter = e.target.value; render(); };
+
+    v.querySelectorAll('[data-verify]').forEach(function (b) {
+      b.onclick = async function () {
+        if (!(await ask('Unlock this order?', 'The customer gets every script in the order plus an email. Only do this once the money has actually arrived.', 'Verify & unlock'))) return;
+        try { await A('/orders/' + encodeURIComponent(b.dataset.verify) + '/verify', { method: 'POST', body: {} }); toast('Unlocked and customer notified.'); render(); }
+        catch (e) { toast(e.message, 'err'); }
+      };
+    });
+    v.querySelectorAll('[data-reject]').forEach(function (b) {
+      b.onclick = async function () {
+        var r = await prompt2('Reject this payment', [{ key: 'reason', label: 'Reason (emailed to the customer)', type: 'textarea', value: 'We could not find a payment matching this reference.' }]);
+        if (!r) return;
+        try { await A('/orders/' + encodeURIComponent(b.dataset.reject) + '/reject', { method: 'POST', body: { reason: r.reason } }); toast('Customer notified.'); render(); }
+        catch (e) { toast(e.message, 'err'); }
+      };
+    });
+  }
+
+  /* ---------------- scripts ---------------- */
+  var ICONS = ['diamond', 'emerald', 'gold', 'iron', 'lapis', 'redstone', 'amethyst', 'obsidian', 'bedrock', 'netherrack', 'end_stone', 'sand', 'oak', 'dark_oak', 'spruce', 'stone', 'cobblestone', 'grass_top', 'grass_side', 'deepslate'];
+  var RARITY = ['common', 'rare', 'epic', 'legendary'];
+
+  function scriptForm(s) {
+    s = s || {};
+    return '' +
+      '<div class="field"><span class="label">Title</span><input type="text" data-f="title" value="' + esc(s.title || '') + '"></div>' +
+      '<div class="field"><span class="label">One-line pitch</span><input type="text" data-f="tagline" value="' + esc(s.tagline || '') + '"></div>' +
+      '<div class="row" style="gap:12px;align-items:flex-start">' +
+      '<div class="field grow"><span class="label">Price (' + SYM + ')</span><input type="number" step="0.01" min="0" data-f="price" value="' + ((s.price_cents || 0) / 100).toFixed(2) + '"></div>' +
+      '<div class="field grow"><span class="label">Category</span><input type="text" data-f="category" value="' + esc(s.category || 'utility') + '"></div>' +
+      '<div class="field grow"><span class="label">Version</span><input type="text" data-f="version" value="' + esc(s.version || '1.0.0') + '"></div>' +
+      '</div>' +
+      '<div class="row" style="gap:12px;align-items:flex-start">' +
+      '<div class="field grow"><span class="label">Platform</span><input type="text" data-f="platform" value="' + esc(s.platform || 'Paper / Spigot') + '"></div>' +
+      '<div class="field grow"><span class="label">MC versions</span><input type="text" data-f="mc_versions" value="' + esc(s.mc_versions || '1.20 - 1.21') + '"></div>' +
+      '</div>' +
+      '<div class="row" style="gap:12px;align-items:flex-start">' +
+      '<div class="field grow"><span class="label">Icon block</span><select data-f="icon">' +
+      ICONS.map(function (i) { return '<option value="' + i + '"' + (i === (s.icon || 'diamond') ? ' selected' : '') + '>' + i + '</option>'; }).join('') + '</select></div>' +
+      '<div class="field grow"><span class="label">Rarity</span><select data-f="rarity">' +
+      RARITY.map(function (r) { return '<option value="' + r + '"' + (r === (s.rarity || 'common') ? ' selected' : '') + '>' + r + '</option>'; }).join('') + '</select></div>' +
+      '</div>' +
+      '<div class="field"><span class="label">Full description (blank line between paragraphs)</span><textarea data-f="description" style="min-height:150px">' + esc(s.description || '') + '</textarea></div>' +
+      '<div class="field"><span class="label">Install notes</span><textarea data-f="install_notes" style="min-height:80px">' + esc(s.install_notes || '') + '</textarea></div>' +
+      '<div class="field"><span class="label">Features - one per line as: icon | title | description</span>' +
+      '<textarea data-f="features" style="min-height:110px">' +
+      esc((s.features || []).map(function (f) { return f.icon + ' | ' + f.title + ' | ' + f.body; }).join('\n')) + '</textarea></div>' +
+      '<div class="row"><label class="check"><input type="checkbox" data-f="featured"' + (s.featured ? ' checked' : '') + '> <span>Featured on the home page</span></label>' +
+      '<label class="check"><input type="checkbox" data-f="active"' + (s.active === false ? '' : ' checked') + '> <span>Visible in the shop</span></label></div>';
+  }
+
+  function readForm(el) {
+    var out = {};
+    el.querySelectorAll('[data-f]').forEach(function (i) {
+      out[i.dataset.f] = i.type === 'checkbox' ? i.checked : i.value;
+    });
+    out.features = String(out.features || '').split('\n').map(function (line) {
+      var p = line.split('|').map(function (x) { return x.trim(); });
+      return p[1] ? { icon: p[0] || 'emerald', title: p[1], body: p[2] || '' } : null;
+    }).filter(Boolean);
+    return out;
+  }
+
+  async function viewScripts(v) {
+    var data = await A('/scripts');
+    v.innerHTML =
+      '<div class="spread" style="margin-bottom:16px"><h2 style="margin:0">Scripts (' + data.scripts.length + ')</h2>' +
+      '<button class="btn emerald sm" id="newScript">+ New script</button></div>' +
+      data.scripts.map(function (s) {
+        return '<div class="adm-row"><div class="row" style="gap:14px">' +
+          '<span class="slot"><img src="' + tex(s.icon) + '" alt=""></span>' +
+          '<div class="grow" style="min-width:0">' +
+          '<b class="pixel" style="font-size:15px">' + esc(s.title) + '</b> ' +
+          '<span class="rarity-badge rarity-' + s.rarity + '">' + s.rarity.toUpperCase() + '</span>' +
+          (s.active ? '' : ' <span class="pill grey">HIDDEN</span>') +
+          (s.featured ? ' <span class="pill gold">FEATURED</span>' : '') +
+          (s.on_sale ? ' <span class="pill red">SALE -' + s.discount_pct + '%</span>' : '') +
+          '<div class="mono muted" style="margin-top:5px">' + esc(s.tagline) + '</div>' +
+          '<div class="mono muted">' + esc(s.slug) + ' &middot; v' + esc(s.version) + ' &middot; ' + s.downloads + ' downloads &middot; ' + s.review_count + ' reviews</div>' +
+          '</div>' +
+          '<div class="center"><div class="price">' + money(s.price_now) + '</div>' +
+          (s.on_sale ? '<div class="mono muted">was ' + money(s.price_cents) + '</div>' : '') + '</div>' +
+          '</div><div class="row tight" style="margin-top:11px">' +
+          '<button class="btn sm" data-edit="' + s.id + '">Edit</button>' +
+          '<button class="btn sm lapis" data-file="' + s.id + '">Upload file</button>' +
+          (s.on_sale
+            ? '<button class="btn sm gold" data-unsale="' + s.id + '">End sale</button>'
+            : '<button class="btn sm red" data-sale="' + s.id + '">Put on sale</button>') +
+          '<button class="btn sm red" data-del="' + s.id + '">Delete</button>' +
+          '</div></div>';
+      }).join('');
+
+    document.getElementById('newScript').onclick = function () {
+      var m = modal('<h3>New script</h3>' + scriptForm({}) +
+        '<div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn ghost sm" data-close>Cancel</button>' +
+        '<button class="btn emerald sm" id="save">Create</button></div>');
+      m.el.querySelector('#save').onclick = async function () {
+        try { await A('/scripts', { method: 'POST', body: readForm(m.el) }); m.close(); toast('Script created.'); render(); }
+        catch (e) { toast(e.message, 'err'); }
+      };
+    };
+
+    v.querySelectorAll('[data-edit]').forEach(function (b) {
+      b.onclick = function () {
+        var s = data.scripts.find(function (x) { return x.id === Number(b.dataset.edit); });
+        var m = modal('<h3>Edit ' + esc(s.title) + '</h3>' + scriptForm(s) +
+          '<div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn ghost sm" data-close>Cancel</button>' +
+          '<button class="btn emerald sm" id="save">Save changes</button></div>');
+        m.el.querySelector('#save').onclick = async function () {
+          try { await A('/scripts/' + s.id, { method: 'PATCH', body: readForm(m.el) }); m.close(); toast('Saved.'); render(); }
+          catch (e) { toast(e.message, 'err'); }
+        };
+      };
+    });
+
+    v.querySelectorAll('[data-sale]').forEach(function (b) {
+      b.onclick = async function () {
+        var s = data.scripts.find(function (x) { return x.id === Number(b.dataset.sale); });
+        var r = await prompt2('Put "' + s.title + '" on sale', [
+          { key: 'sale_price', label: 'Sale price (' + SYM + ') - must be below ' + money(s.price_cents), type: 'number', value: ((s.price_cents * 0.7) / 100).toFixed(2) },
+          { key: 'sale_ends', label: 'Ends (YYYY-MM-DD HH:MM, blank = until you end it)', value: '' },
+        ]);
+        if (!r) return;
+        try { await A('/scripts/' + s.id + '/sale', { method: 'POST', body: r }); toast('Live on the Sales page now.'); render(); }
+        catch (e) { toast(e.message, 'err'); }
+      };
+    });
+
+    v.querySelectorAll('[data-unsale]').forEach(function (b) {
+      b.onclick = async function () {
+        try { await A('/scripts/' + b.dataset.unsale + '/sale', { method: 'DELETE' }); toast('Removed from the Sales page.'); render(); }
+        catch (e) { toast(e.message, 'err'); }
+      };
+    });
+
+    v.querySelectorAll('[data-del]').forEach(function (b) {
+      b.onclick = async function () {
+        if (!(await ask('Delete this script?', 'If customers already own it, it is retired from the shop instead so their library keeps working.', 'Delete'))) return;
+        try { var r = await A('/scripts/' + b.dataset.del, { method: 'DELETE' }); toast(r.message || 'Deleted.'); render(); }
+        catch (e) { toast(e.message, 'err'); }
+      };
+    });
+
+    v.querySelectorAll('[data-file]').forEach(function (b) {
+      b.onclick = function () {
+        var m = modal('<h3>Upload the deliverable</h3>' +
+          '<p class="muted">This is the file customers download once their payment is verified. Max 25 MB.</p>' +
+          '<div class="field"><input type="file" id="fx"></div>' +
+          '<div class="row" style="justify-content:flex-end"><button class="btn ghost sm" data-close>Cancel</button>' +
+          '<button class="btn emerald sm" id="up">Upload</button></div>');
+        m.el.querySelector('#up').onclick = function () {
+          var f = m.el.querySelector('#fx').files[0];
+          if (!f) return toast('Pick a file first.', 'err');
+          var fr = new FileReader();
+          fr.onload = async function () {
+            try {
+              var r = await A('/scripts/' + b.dataset.file + '/file', { method: 'POST', body: { file: fr.result, filename: f.name } });
+              m.close(); toast('Uploaded ' + r.file_name + ' (' + Math.round(r.bytes / 1024) + ' KB).');
+            } catch (e) { toast(e.message, 'err'); }
+          };
+          fr.readAsDataURL(f);
+        };
+      };
+    });
+  }
+
+  /* ---------------- sales ---------------- */
+  async function viewSales(v) {
+    var data = await A('/scripts');
+    var onSale = data.scripts.filter(function (s) { return s.on_sale; });
+    var off = data.scripts.filter(function (s) { return !s.on_sale && s.active; });
+    v.innerHTML =
+      '<h2>Sales</h2>' +
+      '<div class="notice info" style="margin-bottom:16px">Anything listed here appears on the public Sales page immediately, and disappears the moment you end the sale or the end date passes. There is no second list to keep in sync.</div>' +
+      '<div class="panel" style="margin-bottom:18px"><h3 class="panel-title">Currently discounted (' + onSale.length + ')</h3>' +
+      (onSale.length ? onSale.map(function (s) {
+        return '<div class="ent-row"><span class="slot sm"><img src="' + tex(s.icon) + '" alt=""></span>' +
+          '<b class="grow">' + esc(s.title) + '</b>' +
+          '<span class="mono muted">' + money(s.price_cents) + ' &rarr;</span>' +
+          '<span class="price" style="font-size:16px">' + money(s.price_now) + '</span>' +
+          '<span class="pill red">-' + s.discount_pct + '%</span>' +
+          '<span class="mono muted">' + (s.sale_ends ? 'until ' + esc(s.sale_ends) : 'no end date') + '</span>' +
+          '<button class="btn sm gold" data-unsale="' + s.id + '">End sale</button></div>';
+      }).join('') : '<p class="muted">Nothing is on sale.</p>') + '</div>' +
+      '<div class="panel"><h3 class="panel-title">Put something on sale</h3>' +
+      off.map(function (s) {
+        return '<div class="ent-row"><span class="slot sm"><img src="' + tex(s.icon) + '" alt=""></span>' +
+          '<b class="grow">' + esc(s.title) + '</b><span class="price" style="font-size:16px">' + money(s.price_cents) + '</span>' +
+          '<button class="btn sm red" data-sale="' + s.id + '">Discount</button></div>';
+      }).join('') + '</div>';
+
+    v.querySelectorAll('[data-unsale]').forEach(function (b) {
+      b.onclick = async function () {
+        try { await A('/scripts/' + b.dataset.unsale + '/sale', { method: 'DELETE' }); toast('Sale ended - removed from the Sales page.'); render(); }
+        catch (e) { toast(e.message, 'err'); }
+      };
+    });
+    v.querySelectorAll('[data-sale]').forEach(function (b) {
+      b.onclick = async function () {
+        var s = data.scripts.find(function (x) { return x.id === Number(b.dataset.sale); });
+        var r = await prompt2('Discount "' + s.title + '"', [
+          { key: 'sale_price', label: 'Sale price (' + SYM + ') - below ' + money(s.price_cents), type: 'number', value: ((s.price_cents * 0.7) / 100).toFixed(2) },
+          { key: 'sale_ends', label: 'Ends (YYYY-MM-DD HH:MM, blank = manual)', value: '' },
+        ]);
+        if (!r) return;
+        try { await A('/scripts/' + s.id + '/sale', { method: 'POST', body: r }); toast('Now on the Sales page.'); render(); }
+        catch (e) { toast(e.message, 'err'); }
+      };
+    });
+  }
+
+  /* ---------------- users ---------------- */
+  var userQ = '';
+  async function viewUsers(v) {
+    var data = await A('/users?q=' + encodeURIComponent(userQ));
+    v.innerHTML =
+      '<div class="spread" style="margin-bottom:16px"><h2 style="margin:0">Users</h2>' +
+      '<input type="search" id="uq" placeholder="Search username or email" value="' + esc(userQ) + '" style="width:auto;min-width:250px"></div>' +
+      (me.is_primary
+        ? '<div class="notice info" style="margin-bottom:14px">You are the <b>primary admin</b>: only you can grant or remove admin status.</div>'
+        : '<div class="notice warn" style="margin-bottom:14px">Only the primary admin can change who is an admin. You can still verify payments, manage scripts and moderate.</div>') +
+      data.users.map(function (u) {
+        return '<div class="adm-row"><div class="row" style="gap:12px">' +
+          '<div class="grow" style="min-width:0">' +
+          '<b class="pixel" style="font-size:15px">' + esc(u.username) + '</b> ' +
+          (u.is_primary ? '<span class="pill gold">PRIMARY</span>' : u.role === 'admin' ? '<span class="pill red">ADMIN</span>' : '<span class="pill grey">CUSTOMER</span>') +
+          (u.banned ? ' <span class="pill red">SUSPENDED</span>' : '') +
+          '<div class="mono muted" style="margin-top:5px">' + esc(u.email) + (u.whatsapp ? ' &middot; ' + esc(u.whatsapp) : '') + '</div>' +
+          '<div class="mono muted">' + u.owned + ' script(s) &middot; ' + money(u.spent) + ' spent &middot; joined ' + ago(u.created_at) + '</div>' +
+          '</div></div>' +
+          '<div class="row tight" style="margin-top:11px">' +
+          '<button class="btn sm lapis" data-ent="' + u.id + '" data-name="' + esc(u.username) + '">Scripts &amp; locks</button>' +
+          (me.is_primary && !u.is_primary
+            ? '<button class="btn sm ' + (u.role === 'admin' ? 'gold' : 'emerald') + '" data-role="' + u.id + '" data-cur="' + u.role + '">' +
+              (u.role === 'admin' ? 'Remove admin' : 'Make admin') + '</button>'
+            : '') +
+          (!u.is_primary ? '<button class="btn sm red" data-ban="' + u.id + '" data-b="' + (u.banned ? '0' : '1') + '">' + (u.banned ? 'Unsuspend' : 'Suspend') + '</button>' : '') +
+          '</div></div>';
+      }).join('');
+
+    var q = document.getElementById('uq');
+    var t;
+    q.oninput = function () { clearTimeout(t); t = setTimeout(function () { userQ = q.value.trim(); render(); }, 280); };
+
+    v.querySelectorAll('[data-role]').forEach(function (b) {
+      b.onclick = async function () {
+        var makeAdmin = b.dataset.cur !== 'admin';
+        var body = { role: makeAdmin ? 'admin' : 'customer' };
+        if (makeAdmin) {
+          var r = await prompt2('Appoint a new admin', [
+            { key: 'whatsapp', label: 'WhatsApp number for payment alerts (optional, e.g. +923001234567)', value: '' },
+          ]);
+          if (!r) return;
+          body.whatsapp = r.whatsapp;
+        } else if (!(await ask('Remove admin access?', 'They keep their purchases but lose the dashboard.', 'Remove admin'))) return;
+        try { await A('/users/' + b.dataset.role + '/role', { method: 'POST', body: body }); toast('Role updated.'); render(); }
+        catch (e) { toast(e.message, 'err'); }
+      };
+    });
+
+    v.querySelectorAll('[data-ban]').forEach(function (b) {
+      b.onclick = async function () {
+        var banning = b.dataset.b === '1';
+        if (banning && !(await ask('Suspend this account?', 'They are signed out everywhere and cannot sign back in.', 'Suspend'))) return;
+        try { await A('/users/' + b.dataset.ban + '/ban', { method: 'POST', body: { banned: banning } }); render(); }
+        catch (e) { toast(e.message, 'err'); }
+      };
+    });
+
+    v.querySelectorAll('[data-ent]').forEach(function (b) {
+      b.onclick = function () { openEntitlements(b.dataset.ent, b.dataset.name); };
+    });
+  }
+
+  async function openEntitlements(uid, name) {
+    var d = await A('/users/' + uid + '/entitlements');
+    var m = modal('<h3>' + esc(name) + ' &mdash; scripts</h3><div id="entBody"></div>');
+    function paint() {
+      m.el.querySelector('#entBody').innerHTML =
+        (d.entitlements.length ? d.entitlements.map(function (e) {
+          return '<div class="ent-row"><span class="slot sm"><img src="' + tex(e.icon) + '" alt=""></span>' +
+            '<b class="grow">' + esc(e.title) + '</b>' +
+            (e.locked ? '<span class="pill red">LOCKED</span>' : '<span class="pill green">UNLOCKED</span>') +
+            '<button class="btn sm ' + (e.locked ? 'emerald' : 'gold') + '" data-lock="' + e.script_id + '" data-v="' + (e.locked ? '0' : '1') + '">' +
+            (e.locked ? 'Unlock' : 'Lock') + '</button>' +
+            '<button class="btn sm red" data-rev="' + e.script_id + '">Revoke</button></div>';
+        }).join('') : '<p class="muted">This user owns nothing yet.</p>') +
+        '<hr class="mc"><div class="row"><select id="grantSel" class="grow">' +
+        d.catalogue.map(function (c) { return '<option value="' + c.id + '">' + esc(c.title) + '</option>'; }).join('') +
+        '</select><button class="btn emerald sm" id="grantBtn">Grant access</button></div>' +
+        '<p class="muted" style="margin:12px 0 0;font-size:14.5px">Locking affects only this customer and only this script. They are notified either way.</p>';
+
+      m.el.querySelectorAll('[data-lock]').forEach(function (b) {
+        b.onclick = async function () {
+          try {
+            await A('/users/' + uid + '/lock', { method: 'POST', body: { script_id: Number(b.dataset.lock), locked: b.dataset.v === '1' } });
+            d = await A('/users/' + uid + '/entitlements'); paint(); toast('Updated.');
+          } catch (e) { toast(e.message, 'err'); }
+        };
+      });
+      m.el.querySelectorAll('[data-rev]').forEach(function (b) {
+        b.onclick = async function () {
+          if (!(await ask('Revoke access?', 'The script leaves their library entirely.', 'Revoke'))) return;
+          try {
+            await A('/users/' + uid + '/entitlements/' + b.dataset.rev, { method: 'DELETE' });
+            d = await A('/users/' + uid + '/entitlements'); paint();
+          } catch (e) { toast(e.message, 'err'); }
+        };
+      });
+      m.el.querySelector('#grantBtn').onclick = async function () {
+        try {
+          await A('/users/' + uid + '/grant', { method: 'POST', body: { script_id: Number(m.el.querySelector('#grantSel').value) } });
+          d = await A('/users/' + uid + '/entitlements'); paint(); toast('Granted.');
+        } catch (e) { toast(e.message, 'err'); }
+      };
+    }
+    paint();
+  }
+
+  /* ---------------- custom requests ---------------- */
+  async function viewRequests(v) {
+    var data = await A('/requests');
+    var P = { new: ['blue', 'NEW'], reviewing: ['gold', 'SCOPING'], quoted: ['green', 'QUOTED'], accepted: ['green', 'ACCEPTED'], declined: ['red', 'DECLINED'], done: ['grey', 'DELIVERED'] };
+    v.innerHTML = '<h2>Custom requests</h2>' +
+      (data.requests.length ? data.requests.map(function (r) {
+        var p = P[r.status] || P.new;
+        return '<div class="adm-row">' +
+          '<div class="spread" style="margin-bottom:9px"><div>' +
+          '<b class="pixel" style="font-size:15px">' + esc(r.title) + '</b>' +
+          '<div class="mono muted" style="margin-top:5px">' + esc(r.ref) + ' &middot; ' + esc(r.username || 'guest') +
+          ' &lt;' + esc(r.contact) + '&gt; &middot; ' + ago(r.created_at) + '</div></div>' +
+          '<span class="pill ' + p[0] + '">' + p[1] + '</span></div>' +
+          '<div class="mono muted" style="margin-bottom:8px">' + esc(r.category) + ' &middot; ' + esc(r.platform) + ' &middot; MC ' + esc(r.mc_version) +
+          ' &middot; budget ' + (r.budget_cents ? money(r.budget_cents) : 'open') + ' &middot; deadline ' + esc(r.deadline || 'flexible') + '</div>' +
+          '<p style="margin:0 0 10px;white-space:pre-wrap">' + esc(r.description) + '</p>' +
+          (r.quote_cents ? '<div class="notice" style="margin-bottom:8px">Quoted ' + money(r.quote_cents) + (r.admin_note ? ' &mdash; ' + esc(r.admin_note) : '') + '</div>' : '') +
+          '<button class="btn sm emerald" data-req="' + esc(r.ref) + '">Respond</button></div>';
+      }).join('') : '<div class="panel empty"><h3>No requests yet</h3></div>');
+
+    v.querySelectorAll('[data-req]').forEach(function (b) {
+      b.onclick = async function () {
+        var r = data.requests.find(function (x) { return x.ref === b.dataset.req; });
+        var out = await prompt2('Respond to ' + r.ref, [
+          { key: 'status', label: 'Status', type: 'select', options: ['new', 'reviewing', 'quoted', 'accepted', 'declined', 'done'], value: r.status },
+          { key: 'quote', label: 'Quote (' + SYM + ', blank to leave unchanged)', type: 'number', value: r.quote_cents ? (r.quote_cents / 100).toFixed(2) : '' },
+          { key: 'admin_note', label: 'Message to the customer', type: 'textarea', value: r.admin_note || '' },
+        ]);
+        if (!out) return;
+        try { await A('/requests/' + encodeURIComponent(r.ref), { method: 'PATCH', body: out }); toast('Customer updated.'); render(); }
+        catch (e) { toast(e.message, 'err'); }
+      };
+    });
+  }
+
+  /* ---------------- community ---------------- */
+  async function viewCommunity(v) {
+    var data = await A('/community');
+    v.innerHTML =
+      '<div class="spread" style="margin-bottom:16px"><h2 style="margin:0">Community</h2>' +
+      '<button class="btn emerald sm" id="announce">Post an announcement</button></div>' +
+      '<div class="panel" style="margin-bottom:18px"><h3 class="panel-title">Posts</h3>' +
+      data.posts.map(function (p) {
+        return '<div class="ent-row" style="align-items:flex-start">' +
+          '<div class="grow" style="min-width:0">' +
+          '<b>' + esc(p.username) + '</b> <span class="tag plain">#' + esc(p.channel) + '</span> ' +
+          (p.pinned ? '<span class="pill gold">PINNED</span> ' : '') + (p.hidden ? '<span class="pill red">HIDDEN</span> ' : '') +
+          '<span class="mono muted">' + ago(p.created_at) + ' &middot; ' + p.comments + ' replies</span>' +
+          '<div class="mono" style="margin-top:5px">' + esc(p.body.slice(0, 220)) + (p.body.length > 220 ? '...' : '') + '</div></div>' +
+          '<button class="btn sm" data-pin="' + p.id + '" data-v="' + (p.pinned ? '0' : '1') + '">' + (p.pinned ? 'Unpin' : 'Pin') + '</button>' +
+          '<button class="btn sm gold" data-hide="' + p.id + '" data-v="' + (p.hidden ? '0' : '1') + '">' + (p.hidden ? 'Show' : 'Hide') + '</button>' +
+          '<button class="btn sm red" data-delp="' + p.id + '">Delete</button></div>';
+      }).join('') + '</div>' +
+      '<div class="panel"><h3 class="panel-title">Recent replies</h3>' +
+      data.comments.map(function (c) {
+        return '<div class="ent-row"><div class="grow" style="min-width:0"><b>' + esc(c.username) + '</b> ' +
+          '<span class="mono muted">' + ago(c.created_at) + '</span>' +
+          '<div class="mono">' + esc(c.body.slice(0, 180)) + '</div></div>' +
+          '<button class="btn sm red" data-delc="' + c.id + '">Delete</button></div>';
+      }).join('') + '</div>';
+
+    document.getElementById('announce').onclick = async function () {
+      var r = await prompt2('Pinned announcement', [{ key: 'body', label: 'Message (hashtags become tags)', type: 'textarea', value: '' }]);
+      if (!r || !r.body.trim()) return;
+      try { await A('/community/announce', { method: 'POST', body: { body: r.body } }); toast('Posted and pinned.'); render(); }
+      catch (e) { toast(e.message, 'err'); }
+    };
+    v.querySelectorAll('[data-pin]').forEach(function (b) {
+      b.onclick = async function () { await A('/community/posts/' + b.dataset.pin, { method: 'POST', body: { pinned: b.dataset.v === '1' } }); render(); };
+    });
+    v.querySelectorAll('[data-hide]').forEach(function (b) {
+      b.onclick = async function () { await A('/community/posts/' + b.dataset.hide, { method: 'POST', body: { hidden: b.dataset.v === '1' } }); render(); };
+    });
+    v.querySelectorAll('[data-delp]').forEach(function (b) {
+      b.onclick = async function () {
+        if (!(await ask('Delete this post?', 'Replies go with it.', 'Delete'))) return;
+        await A('/community/posts/' + b.dataset.delp, { method: 'DELETE' }); render();
+      };
+    });
+    v.querySelectorAll('[data-delc]').forEach(function (b) {
+      b.onclick = async function () { await A('/community/comments/' + b.dataset.delc, { method: 'DELETE' }); render(); };
+    });
+  }
+
+  /* ---------------- settings ---------------- */
+  async function viewSettings(v) {
+    var d = await A('/settings');
+    var s = d.settings;
+    v.innerHTML =
+      '<h2>Settings</h2>' +
+      '<div class="split">' +
+      '<form class="panel" id="siteForm"><h3 class="panel-title">Storefront</h3>' +
+      '<div class="field"><span class="label">Site name</span><input type="text" data-s="site_name" value="' + esc(s.site_name) + '"></div>' +
+      '<div class="field"><span class="label">Tagline</span><input type="text" data-s="site_tagline" value="' + esc(s.site_tagline) + '"></div>' +
+      '<div class="row" style="gap:12px"><div class="field grow"><span class="label">Currency symbol</span><input type="text" data-s="currency_symbol" value="' + esc(s.currency_symbol) + '"></div>' +
+      '<div class="field grow"><span class="label">Delivery promise (hours)</span><input type="number" data-s="payment_window_hours" value="' + esc(s.payment_window_hours) + '"></div></div>' +
+      '<div class="field"><span class="label">Support link</span><input type="text" data-s="support_channel" value="' + esc(s.support_channel) + '"></div>' +
+      '<button class="btn emerald block" type="submit">Save storefront</button></form>' +
+
+      '<form class="panel" id="notifyForm"><h3 class="panel-title">Admin alerts</h3>' +
+      '<p class="muted" style="font-size:14.5px;margin-top:0">Every admin account is alerted automatically. Add extras here.</p>' +
+      '<div class="field"><span class="label">Extra alert emails (comma separated)</span><input type="text" data-s="notify_emails" value="' + esc(s.notify_emails) + '"></div>' +
+      '<div class="field"><span class="label">Extra WhatsApp numbers (comma separated)</span><input type="text" data-s="notify_whatsapp" value="' + esc(s.notify_whatsapp) + '"></div>' +
+      '<div class="field"><span class="label">WhatsApp provider</span><select data-s="whatsapp_provider">' +
+      ['none', 'callmebot', 'meta', 'twilio'].map(function (p) {
+        return '<option value="' + p + '"' + (p === s.whatsapp_provider ? ' selected' : '') + '>' + p + '</option>';
+      }).join('') + '</select></div>' +
+      '<div class="field"><span class="label">CallMeBot API key (if using CallMeBot)</span><input type="text" data-s="callmebot_key" value="' + esc(s.callmebot_key || '') + '"></div>' +
+      '<button class="btn emerald block" type="submit">Save alerts</button>' +
+      '<button class="btn lapis block" type="button" id="testNotify" style="margin-top:10px">Send a test alert</button></form>' +
+
+      '<form class="panel" id="smtpForm"><h3 class="panel-title">Email (SMTP)</h3>' +
+      '<div class="row" style="gap:12px"><div class="field grow"><span class="label">Host</span><input type="text" data-s="smtp_host" value="' + esc(s.smtp_host) + '"></div>' +
+      '<div class="field" style="max-width:110px"><span class="label">Port</span><input type="text" data-s="smtp_port" value="' + esc(s.smtp_port) + '"></div></div>' +
+      '<div class="field"><span class="label">Username</span><input type="text" data-s="smtp_user" value="' + esc(s.smtp_user) + '"></div>' +
+      '<div class="field"><span class="label">Password</span><input type="password" data-s="smtp_pass" value="' + esc(s.smtp_pass) + '"></div>' +
+      '<div class="field"><span class="label">From address</span><input type="text" data-s="smtp_from" value="' + esc(s.smtp_from) + '"></div>' +
+      (d.env_overrides.smtp ? '<div class="notice info" style="margin-bottom:12px">Environment variables are overriding these values.</div>' : '') +
+      '<button class="btn emerald block" type="submit">Save SMTP</button></form>' +
+      '</div>' +
+
+      '<div class="panel" style="margin-top:18px"><h3 class="panel-title">Payment accounts shown at checkout</h3>' +
+      '<div id="pmList"></div>' +
+      '<div class="row" style="margin-top:12px"><button class="btn sm" id="addPm">+ Add a method</button>' +
+      '<button class="btn emerald sm" id="savePm">Save payment methods</button></div></div>' +
+
+      '<div class="panel" style="margin-top:18px"><h3 class="panel-title">Notification outbox</h3><div id="outbox"><div class="loader">Loading</div></div></div>';
+
+    var methods = d.payment_methods.slice();
+    function paintPm() {
+      document.getElementById('pmList').innerHTML = methods.map(function (m, i) {
+        return '<div class="adm-row"><div class="row" style="gap:10px">' +
+          '<span class="slot sm"><img src="' + tex(m.icon) + '" alt=""></span>' +
+          '<input type="text" class="grow" data-pm="' + i + '" data-k="label" value="' + esc(m.label) + '" placeholder="Label">' +
+          '<select data-pm="' + i + '" data-k="icon" style="width:auto">' +
+          ICONS.map(function (ic) { return '<option value="' + ic + '"' + (ic === m.icon ? ' selected' : '') + '>' + ic + '</option>'; }).join('') +
+          '</select>' +
+          '<button class="btn red sm" data-rmpm="' + i + '">Remove</button></div>' +
+          '<div class="field" style="margin:10px 0 0"><span class="label">Details - one per line as: label | value</span>' +
+          '<textarea data-pm="' + i + '" data-k="fields" style="min-height:80px">' +
+          esc((m.fields || []).map(function (f) { return f.k + ' | ' + f.v; }).join('\n')) + '</textarea></div>' +
+          '<div class="field" style="margin:0"><span class="label">Note shown to the buyer</span>' +
+          '<input type="text" data-pm="' + i + '" data-k="note" value="' + esc(m.note || '') + '"></div></div>';
+      }).join('');
+      document.querySelectorAll('[data-rmpm]').forEach(function (b) {
+        b.onclick = function () { methods.splice(Number(b.dataset.rmpm), 1); paintPm(); };
+      });
+    }
+    paintPm();
+    document.getElementById('addPm').onclick = function () {
+      methods.push({ id: '', label: 'New method', icon: 'iron', fields: [], note: '' });
+      paintPm();
+    };
+    document.getElementById('savePm').onclick = async function () {
+      var out = methods.map(function (m, i) { return { id: m.id, label: m.label, icon: m.icon, note: m.note, fields: m.fields }; });
+      document.querySelectorAll('[data-pm]').forEach(function (el) {
+        var i = Number(el.dataset.pm), k = el.dataset.k;
+        if (k === 'fields') {
+          out[i].fields = el.value.split('\n').map(function (line) {
+            var p = line.split('|').map(function (x) { return x.trim(); });
+            return p[0] ? { k: p[0], v: p[1] || '' } : null;
+          }).filter(Boolean);
+        } else out[i][k] = el.value;
+      });
+      out.forEach(function (m) { if (!m.id) m.id = m.label.toLowerCase().replace(/[^a-z0-9]+/g, '-'); });
+      try { await A('/settings', { method: 'PUT', body: { payment_methods: out } }); toast('Checkout details updated.'); render(); }
+      catch (e) { toast(e.message, 'err'); }
+    };
+
+    function saveForm(id) {
+      document.getElementById(id).onsubmit = async function (e) {
+        e.preventDefault();
+        var body = {};
+        e.target.querySelectorAll('[data-s]').forEach(function (i) { body[i.dataset.s] = i.value; });
+        try { await A('/settings', { method: 'PUT', body: body }); toast('Saved.'); }
+        catch (ex) { toast(ex.message, 'err'); }
+      };
+    }
+    saveForm('siteForm'); saveForm('notifyForm'); saveForm('smtpForm');
+
+    document.getElementById('testNotify').onclick = async function () {
+      try {
+        var r = await A('/settings/test-notify', { method: 'POST', body: {} });
+        toast('Test sent to ' + r.fanout.emails + ' email(s) and ' + r.fanout.phones + ' WhatsApp number(s).');
+        loadOutbox();
+      } catch (e) { toast(e.message, 'err'); }
+    };
+
+    async function loadOutbox() {
+      var o = await A('/outbox');
+      document.getElementById('outbox').innerHTML = o.outbox.length
+        ? '<div class="scroll-x"><table class="mc"><thead><tr><th>When</th><th>Channel</th><th>To</th><th>Subject</th><th>Status</th></tr></thead><tbody>' +
+          o.outbox.map(function (x) {
+            var pill = x.status === 'sent' ? 'green' : x.status === 'failed' ? 'red' : x.status === 'simulated' ? 'gold' : 'grey';
+            return '<tr><td class="nowrap">' + ago(x.created_at) + '</td><td>' + esc(x.channel) + '</td>' +
+              '<td>' + esc(x.target) + '</td><td>' + esc(x.subject || x.body.split('\n')[0]) + '</td>' +
+              '<td><span class="pill ' + pill + '">' + x.status.toUpperCase() + '</span>' +
+              (x.error ? '<div class="mono muted">' + esc(x.error) + '</div>' : '') + '</td></tr>';
+          }).join('') + '</tbody></table></div>'
+        : '<p class="muted">Nothing sent yet.</p>';
+    }
+    loadOutbox();
+  }
+
+  /* ---------------- logs ---------------- */
+  async function viewLogs(v) {
+    var d = await A('/audit');
+    v.innerHTML = '<h2>Audit log</h2><div class="panel scroll-x"><table class="mc">' +
+      '<thead><tr><th>When</th><th>Admin</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead><tbody>' +
+      d.audit.map(function (a) {
+        return '<tr><td class="nowrap">' + ago(a.created_at) + '</td><td>' + esc(a.actor_name) + '</td>' +
+          '<td><b>' + esc(a.action) + '</b></td><td>' + esc(a.target) + '</td>' +
+          '<td class="mono muted">' + esc(String(a.meta).slice(0, 90)) + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+  }
+
+  /* ---------------- boot ---------------- */
+  async function boot() {
+    try {
+      var cfg = await fetch('/api/config').then(function (r) { return r.json(); });
+      SYM = cfg.currency_symbol || '$';
+    } catch (e) {}
+    shell();
+    await render();
+  }
+
+  (async function () {
+    try {
+      var r = await A('/me');
+      me = r.admin;
+      boot();
+    } catch (e) { renderLogin(); }
+  })();
+})();
+</script>
+</body>
+</html>

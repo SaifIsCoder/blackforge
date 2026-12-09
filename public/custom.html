@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Custom scripts - %SITE%</title>
+<link rel="icon" href="/assets/tex/redstone.svg">
+<link rel="stylesheet" href="/css/mc.css">
+<style>
+  .craft-hero {
+    padding: 44px 0 38px;
+    background-color: #171009;
+    background-image:
+      radial-gradient(80% 120% at 20% 0%, rgba(230,179,37,.14), transparent 60%),
+      linear-gradient(rgba(12,9,6,.86), rgba(12,9,6,.95)),
+      url('/assets/tex/oak.svg');
+    background-size: auto, auto, var(--tex) var(--tex);
+    border-bottom: 3px solid var(--outline);
+  }
+  .craft { display: grid; gap: 22px; grid-template-columns: minmax(0,1fr) 320px; align-items: start; }
+  .req-row { padding: 14px; background: rgba(0,0,0,.28); box-shadow: inset 0 0 0 2px rgba(255,255,255,.05); margin-bottom: 10px; }
+  @media (max-width: 900px) { .craft { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div id="site-header"></div>
+
+<main>
+  <section class="craft-hero">
+    <div class="wrap">
+      <div class="row" style="gap:22px;align-items:center">
+        <div class="crafting-grid" aria-hidden="true">
+          <span class="slot sm"><img src="/assets/tex/redstone.svg" alt=""></span>
+          <span class="slot sm"><img src="/assets/tex/gold.svg" alt=""></span>
+          <span class="slot sm"><img src="/assets/tex/redstone.svg" alt=""></span>
+          <span class="slot sm"><img src="/assets/tex/lapis.svg" alt=""></span>
+          <span class="slot sm"><img src="/assets/tex/diamond.svg" alt=""></span>
+          <span class="slot sm"><img src="/assets/tex/lapis.svg" alt=""></span>
+          <span class="slot sm"><img src="/assets/tex/emerald.svg" alt=""></span>
+          <span class="slot sm"><img src="/assets/tex/iron.svg" alt=""></span>
+          <span class="slot sm"><img src="/assets/tex/emerald.svg" alt=""></span>
+        </div>
+        <div class="grow">
+          <span class="kicker" style="color:var(--gold-hi)">Built to order</span>
+          <h1 style="margin:0 0 10px">Custom scripts</h1>
+          <p class="lead" style="font-size:18px;margin:0">Describe what your server needs. Your brief goes straight to every admin by email and WhatsApp, and you get a fixed quote back &mdash; no hourly billing, no surprises.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="wrap section">
+    <div class="craft">
+      <div id="formArea"></div>
+      <aside class="stack">
+        <div class="panel">
+          <h3 class="panel-title">How it works</h3>
+          <ol class="muted" style="margin:0;padding-left:22px;font-size:15.5px">
+            <li style="margin-bottom:8px">You send the brief.</li>
+            <li style="margin-bottom:8px">Every admin is alerted immediately &mdash; email and WhatsApp, not a ticket queue somebody checks on Friday.</li>
+            <li style="margin-bottom:8px">You get a fixed quote and a timeline, usually within 24 hours.</li>
+            <li style="margin-bottom:8px">Accept it, pay half up front, and we build.</li>
+            <li>Source code and docs are yours. We do not resell your commission.</li>
+          </ol>
+        </div>
+        <div class="panel">
+          <h3 class="panel-title">Good briefs include</h3>
+          <ul class="muted" style="margin:0;padding-left:22px;font-size:15.5px">
+            <li>What the player sees and does</li>
+            <li>What staff needs to configure</li>
+            <li>Your server software and version</li>
+            <li>Player count at peak</li>
+            <li>Anything it must integrate with</li>
+          </ul>
+        </div>
+        <div class="panel tex">
+          <h3 class="panel-title">Rather talk first?</h3>
+          <p class="muted" style="margin:0 0 12px;font-size:15.5px">Post in the community and other owners will often tell you whether an existing script already does the job.</p>
+          <a class="btn sm block" href="/community.html?channel=suggestions">Ask the community</a>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <section class="wrap section" id="mine" style="padding-top:0"></section>
+</main>
+
+<div id="site-footer"></div>
+<script src="/js/app.js"></script>
+<script src="/js/custom.js"></script>
+</body>
+</html>

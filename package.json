@@ -1,0 +1,23 @@
+{
+  "name": "blockforge",
+  "version": "1.0.0",
+  "private": true,
+  "description": "BlockForge - Minecraft script marketplace",
+  "type": "commonjs",
+  "main": "server.js",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "seed": "node src/seed.js",
+    "reset": "node src/seed.js --reset",
+    "textures": "node tools/gen-textures.js",
+    "smoke": "node tools/smoke.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "nodemailer": "^6.9.16"
+  }
+}
