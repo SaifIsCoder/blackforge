@@ -62,7 +62,7 @@ async function createSession(stripe, config, order, attempt) {
   orderUrl.searchParams.set('payment', 'returned');
   const session = await stripe.checkout.sessions.create({
     mode: 'payment',
-    payment_method_types: ['card'],
+    allowed_payment_method_types: ['card'],
     client_reference_id: order.ref,
     expires_at: attempt.expires_at,
     success_url: orderUrl.href,
