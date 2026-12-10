@@ -290,7 +290,7 @@
           (o.admin_note ? '<div class="mono muted">Admin note: ' + esc(o.admin_note) + '</div>' : '') +
           '<div class="row tight" style="margin-top:11px">' +
           (o.proof_file ? '<a class="btn sm lapis" href="' + BASE + '/api/orders/' + encodeURIComponent(o.ref) + '/proof" target="_blank">View receipt</a>' : '') +
-          (o.status !== 'paid' ? '<button class="btn emerald sm" data-verify="' + esc(o.ref) + '">Verify &amp; unlock</button>' : '') +
+          (!o.safepay && o.status !== 'paid' ? '<button class="btn emerald sm" data-verify="' + esc(o.ref) + '">Verify &amp; unlock</button>' : '') +
           (o.status === 'awaiting_verification' ? '<button class="btn red sm" data-reject="' + esc(o.ref) + '">Reject</button>' : '') +
           '</div></div>';
       }).join('') : '<div class="panel empty"><h3>No orders with that status</h3></div>');
@@ -442,13 +442,14 @@
     v.querySelectorAll('[data-file]').forEach(function (b) {
       b.onclick = function () {
         var m = modal('<h3>Upload the deliverable</h3>' +
-          '<p class="muted">This is the file customers download once their payment is verified. Max 25 MB.</p>' +
+          '<p class="muted">Customers download this file after payment. Max ' + data.upload_limit_mb + ' MB.</p>' +
           '<div class="field"><input type="file" id="fx"></div>' +
           '<div class="row" style="justify-content:flex-end"><button class="btn ghost sm" data-close>Cancel</button>' +
           '<button class="btn emerald sm" id="up">Upload</button></div>');
         m.el.querySelector('#up').onclick = function () {
           var f = m.el.querySelector('#fx').files[0];
           if (!f) return toast('Pick a file first.', 'err');
+          if (f.size > data.upload_limit_mb * 1024 * 1024) return toast('That file exceeds the upload limit.', 'err');
           var fr = new FileReader();
           fr.onload = async function () {
             try {

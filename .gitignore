@@ -1,5 +1,10 @@
 node_modules/
 data/
 storage/proofs/
+storage/scripts/
 .env
+.env.*
+!.env.example
+!.env.turso.example
+.vercel/
 *.log

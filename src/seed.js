@@ -6,12 +6,14 @@ try { process.loadEnvFile(); } catch {}
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
-const { db, all, get, run, tx, setSetting } = require('./db');
+const { db, all, get, run, tx, setSetting, STORAGE_DIR, remoteDatabase } = require('./db');
 const { hashPassword } = require('./auth');
 const { slugify, makeRef } = require('./util');
 
+if (remoteDatabase) throw new Error('Demo seed/reset is local only. Use npm run setup:admin for a shared database.');
+
 const RESET = process.argv.includes('--reset');
-const SCRIPT_DIR = path.join(__dirname, '..', 'storage', 'scripts');
+const SCRIPT_DIR = path.join(STORAGE_DIR, 'scripts');
 fs.mkdirSync(SCRIPT_DIR, { recursive: true });
 
 /* ---------- minimal store-only ZIP writer, so downloads are real files ---------- */
@@ -358,188 +360,196 @@ const REVIEW_TEXTS = [
 ];
 
 /* ---------- run ---------- */
-if (RESET) {
-  for (const t of ['post_likes', 'post_tags', 'comments', 'posts', 'reviews', 'entitlements',
-    'order_items', 'orders', 'cart_items', 'features', 'scripts', 'custom_requests',
-    'notifications', 'sessions', 'audit_log', 'outbox', 'users', 'settings']) {
-    try { run(`DELETE FROM ${t}`); } catch {}
-  }
-  try { run("DELETE FROM sqlite_sequence"); } catch {}
-  console.log('  wiped existing data');
-}
-
-const ADMIN_USER = process.env.PRIMARY_ADMIN_USER || 'Notch_Admin';
-const ADMIN_EMAIL = process.env.PRIMARY_ADMIN_EMAIL || 'admin@blockforge.local';
-const ADMIN_PASS = process.env.PRIMARY_ADMIN_PASS || 'ForgeMaster#2024';
-const ADMIN_WA = process.env.PRIMARY_ADMIN_WHATSAPP || '';
-
-tx(() => {
-  /* primary admin */
-  if (!get('SELECT 1 FROM users WHERE email = ?', ADMIN_EMAIL)) {
-    run(
-      'INSERT INTO users(username, email, pass_hash, role, is_primary, skin, bio, whatsapp) VALUES(?,?,?,?,1,?,?,?)',
-      ADMIN_USER, ADMIN_EMAIL, hashPassword(ADMIN_PASS), 'admin', 'steve',
-      'Primary admin. Only this account can appoint new admins.', ADMIN_WA
-    );
-  }
-  /* second admin, to demonstrate the role hierarchy */
-  if (!get("SELECT 1 FROM users WHERE email = 'staff@blockforge.local'")) {
-    run(
-      'INSERT INTO users(username, email, pass_hash, role, is_primary, skin, bio) VALUES(?,?,?,?,0,?,?)',
-      'IronStaff', 'staff@blockforge.local', hashPassword('StaffKey#2024'), 'admin', 'alex',
-      'Support admin. Can verify payments, but cannot appoint admins.'
-    );
+async function seed() {
+  if (RESET) {
+    for (const t of ['post_likes', 'post_tags', 'comments', 'posts', 'reviews', 'entitlements',
+      'order_items', 'orders', 'cart_items', 'features', 'scripts', 'custom_requests',
+      'notifications', 'sessions', 'audit_log', 'outbox', 'users', 'settings']) {
+      try { await run(`DELETE FROM ${t}`); } catch {}
+    }
+    try { await run("DELETE FROM sqlite_sequence"); } catch {}
+    console.log('  wiped existing data');
   }
 
-  for (const [username, email, skin, bio] of CUSTOMERS) {
-    if (get('SELECT 1 FROM users WHERE email = ?', email)) continue;
-    run('INSERT INTO users(username, email, pass_hash, role, skin, bio) VALUES(?,?,?,?,?,?)',
-      username, email, hashPassword('demo1234'), 'customer', skin, bio);
-  }
+  const ADMIN_USER = process.env.PRIMARY_ADMIN_USER || 'Notch_Admin';
+  const ADMIN_EMAIL = process.env.PRIMARY_ADMIN_EMAIL || 'admin@blockforge.local';
+  const ADMIN_PASS = process.env.PRIMARY_ADMIN_PASS || 'ForgeMaster#2024';
+  const ADMIN_WA = process.env.PRIMARY_ADMIN_WHATSAPP || '';
 
-  /* catalogue */
-  for (const s of SCRIPTS) {
-    const slug = slugify(s.title);
-    if (get('SELECT 1 FROM scripts WHERE slug = ?', slug)) continue;
-    const file = `${slug}-v${s.version || '1.0.0'}.zip`;
-    const r = run(
-      `INSERT INTO scripts(slug, title, tagline, description, install_notes, price_cents, sale_cents,
-        on_sale, category, platform, version, mc_versions, icon, rarity, featured, downloads, file_name)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      slug, s.title, s.tagline, s.description, s.install_notes,
-      Math.round(s.price * 100), s.sale ? Math.round(s.sale * 100) : null, s.sale ? 1 : 0,
-      s.category, s.platform || 'Paper / Spigot', s.version || '1.0.0', s.mc || '1.20 - 1.21.4',
-      s.icon, s.rarity, s.featured || 0, 40 + Math.floor(Math.random() * 900), file
-    );
-    const sid = Number(r.lastInsertRowid);
-    (s.features || []).forEach((f, i) =>
-      run('INSERT INTO features(script_id, icon, title, body, sort) VALUES(?,?,?,?,?)',
-        sid, f.icon, f.title, f.body, i));
-
-    fs.writeFileSync(path.join(SCRIPT_DIR, file), zipOf({
-      'README.txt': `${s.title} v${s.version || '1.0.0'}\n${'='.repeat(50)}\n\n${s.tagline}\n\nINSTALLATION\n${s.install_notes}\n\nThis is the BlockForge demo build.\nLicensed to the purchasing account only.\n`,
-      'plugin.yml': `name: ${s.title}\nversion: ${s.version || '1.0.0'}\napi-version: '1.20'\nmain: gg.blockforge.${slug.replace(/-/g, '')}.Main\nauthor: BlockForge\ndescription: ${s.tagline}\n`,
-      'config.yml': `# ${s.title} configuration\nenabled: true\ndebug: false\nlanguage: en_US\n`,
-    }));
-  }
-});
-
-/* orders, entitlements, reviews - built after users and scripts exist */
-const users = all("SELECT * FROM users WHERE role = 'customer'");
-const scripts = all('SELECT * FROM scripts');
-
-if (users.length && scripts.length && get('SELECT COUNT(*) n FROM orders').n === 0) {
-  const admin = get("SELECT * FROM users WHERE is_primary = 1");
-  let reviewIdx = 0;
-  users.forEach((u, i) => {
-    const picks = [scripts[i % scripts.length], scripts[(i * 3 + 2) % scripts.length]]
-      .filter((v, idx, arr) => arr.findIndex((x) => x.id === v.id) === idx);
-    const total = picks.reduce((a, s) => a + (s.on_sale && s.sale_cents ? s.sale_cents : s.price_cents), 0);
-    const daysAgo = 30 - i * 2;
-
-    tx(() => {
-      const r = run(
-        `INSERT INTO orders(ref, user_id, status, total_cents, method, txn_ref, created_at, claimed_at, verified_at, verified_by)
-         VALUES(?,?,?,?,?,?, datetime('now', ?), datetime('now', ?), datetime('now', ?), ?)`,
-        makeRef('BF'), u.id, 'paid', total, ['Bank Transfer', 'Easypaisa', 'PayPal', 'USDT (TRC-20)'][i % 4],
-        'TXN' + (100000 + i * 7919), `-${daysAgo} days`, `-${daysAgo} days`, `-${daysAgo - 1} days`, admin ? admin.id : null
+  await tx(async () => {
+    /* primary admin */
+    if (!await get('SELECT 1 FROM users WHERE email = ?', ADMIN_EMAIL)) {
+      await run(
+        'INSERT INTO users(username, email, pass_hash, role, is_primary, skin, bio, whatsapp) VALUES(?,?,?,?,1,?,?,?)',
+        ADMIN_USER, ADMIN_EMAIL, hashPassword(ADMIN_PASS), 'admin', 'steve',
+        'Primary admin. Only this account can appoint new admins.', ADMIN_WA
       );
-      const oid = Number(r.lastInsertRowid);
-      for (const s of picks) {
-        const price = s.on_sale && s.sale_cents ? s.sale_cents : s.price_cents;
-        run('INSERT INTO order_items(order_id, script_id, title, price_cents) VALUES(?,?,?,?)', oid, s.id, s.title, price);
-        run(`INSERT OR IGNORE INTO entitlements(user_id, script_id, order_id, source, granted_at)
-             VALUES(?,?,?,'purchase', datetime('now', ?))`, u.id, s.id, oid, `-${daysAgo - 1} days`);
-      }
-    });
+    }
+    /* second admin, to demonstrate the role hierarchy */
+    if (!await get("SELECT 1 FROM users WHERE email = 'staff@blockforge.local'")) {
+      await run(
+        'INSERT INTO users(username, email, pass_hash, role, is_primary, skin, bio) VALUES(?,?,?,?,0,?,?)',
+        'IronStaff', 'staff@blockforge.local', hashPassword('StaffKey#2024'), 'admin', 'alex',
+        'Support admin. Can verify payments, but cannot appoint admins.'
+      );
+    }
 
-    /* about two thirds of buyers leave a review */
-    if (i % 3 !== 2) {
-      const [rating, body] = REVIEW_TEXTS[reviewIdx++ % REVIEW_TEXTS.length];
-      run(`INSERT OR IGNORE INTO reviews(user_id, script_id, rating, body, created_at)
-           VALUES(?,?,?,?, datetime('now', ?))`, u.id, picks[0].id, rating, body, `-${Math.max(1, daysAgo - 3)} days`);
+    for (const [username, email, skin, bio] of CUSTOMERS) {
+      if (await get('SELECT 1 FROM users WHERE email = ?', email)) continue;
+      await run('INSERT INTO users(username, email, pass_hash, role, skin, bio) VALUES(?,?,?,?,?,?)',
+        username, email, hashPassword('demo1234'), 'customer', skin, bio);
+    }
+
+    /* catalogue */
+    for (const s of SCRIPTS) {
+      const slug = slugify(s.title);
+      if (await get('SELECT 1 FROM scripts WHERE slug = ?', slug)) continue;
+      const file = `${slug}-v${s.version || '1.0.0'}.zip`;
+      const r = await run(
+        `INSERT INTO scripts(slug, title, tagline, description, install_notes, price_cents, sale_cents,
+          on_sale, category, platform, version, mc_versions, icon, rarity, featured, downloads, file_name)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        slug, s.title, s.tagline, s.description, s.install_notes,
+        Math.round(s.price * 100), s.sale ? Math.round(s.sale * 100) : null, s.sale ? 1 : 0,
+        s.category, s.platform || 'Paper / Spigot', s.version || '1.0.0', s.mc || '1.20 - 1.21.4',
+        s.icon, s.rarity, s.featured || 0, 40 + Math.floor(Math.random() * 900), file
+      );
+      const sid = Number(r.lastInsertRowid);
+      for (const [i, f] of (s.features || []).entries()) {
+        await run('INSERT INTO features(script_id, icon, title, body, sort) VALUES(?,?,?,?,?)',
+          sid, f.icon, f.title, f.body, i);
+      }
+
+      fs.writeFileSync(path.join(SCRIPT_DIR, file), zipOf({
+        'README.txt': `${s.title} v${s.version || '1.0.0'}\n${'='.repeat(50)}\n\n${s.tagline}\n\nINSTALLATION\n${s.install_notes}\n\nThis is the BlockForge demo build.\nLicensed to the purchasing account only.\n`,
+        'plugin.yml': `name: ${s.title}\nversion: ${s.version || '1.0.0'}\napi-version: '1.20'\nmain: gg.blockforge.${slug.replace(/-/g, '')}.Main\nauthor: BlockForge\ndescription: ${s.tagline}\n`,
+        'config.yml': `# ${s.title} configuration\nenabled: true\ndebug: false\nlanguage: en_US\n`,
+      }));
     }
   });
 
-  /* one order sitting in the admin queue, so the dashboard has something to verify */
-  const waiting = users[3];
-  const target = scripts[6];
-  tx(() => {
-    const r = run(
-      `INSERT INTO orders(ref, user_id, status, total_cents, method, txn_ref, note, created_at, claimed_at)
-       VALUES(?,?,'awaiting_verification',?,?,?,?, datetime('now','-3 hours'), datetime('now','-2 hours'))`,
-      makeRef('BF'), waiting.id, target.price_cents, 'Easypaisa', 'TXN884120',
-      'Paid from my brother’s account, name will not match mine.'
-    );
-    run('INSERT INTO order_items(order_id, script_id, title, price_cents) VALUES(?,?,?,?)',
-      Number(r.lastInsertRowid), target.id, target.title, target.price_cents);
-  });
-}
+  /* orders, entitlements, reviews - built after users and scripts exist */
+  const users = await all("SELECT * FROM users WHERE role = 'customer'");
+  const scripts = await all('SELECT * FROM scripts');
 
-/* community */
-if (get('SELECT COUNT(*) n FROM posts').n === 0) {
-  const everyone = all('SELECT * FROM users');
-  POSTS.forEach(([channel, body], i) => {
-    const author = everyone[(i * 5 + 1) % everyone.length];
-    tx(() => {
-      const r = run(`INSERT INTO posts(user_id, channel, body, created_at) VALUES(?,?,?, datetime('now', ?))`,
-        author.id, channel, body, `-${POSTS.length - i} days`);
-      const pid = Number(r.lastInsertRowid);
-      for (const t of (body.match(/#[a-z0-9_]{2,24}/gi) || [])) {
-        run('INSERT OR IGNORE INTO post_tags(post_id, tag) VALUES(?,?)', pid, t.slice(1).toLowerCase());
+  if (users.length && scripts.length && (await get('SELECT COUNT(*) n FROM orders')).n === 0) {
+    const admin = await get("SELECT * FROM users WHERE is_primary = 1");
+    let reviewIdx = 0;
+    for (const [i, u] of users.entries()) {
+      const picks = [scripts[i % scripts.length], scripts[(i * 3 + 2) % scripts.length]]
+        .filter((v, idx, arr) => arr.findIndex((x) => x.id === v.id) === idx);
+      const total = picks.reduce((a, s) => a + (s.on_sale && s.sale_cents ? s.sale_cents : s.price_cents), 0);
+      const daysAgo = 30 - i * 2;
+
+      await tx(async () => {
+        const r = await run(
+          `INSERT INTO orders(ref, user_id, status, total_cents, method, txn_ref, created_at, claimed_at, verified_at, verified_by)
+           VALUES(?,?,?,?,?,?, datetime('now', ?), datetime('now', ?), datetime('now', ?), ?)`,
+          makeRef('BF'), u.id, 'paid', total, ['Bank Transfer', 'Easypaisa', 'PayPal', 'USDT (TRC-20)'][i % 4],
+          'TXN' + (100000 + i * 7919), `-${daysAgo} days`, `-${daysAgo} days`, `-${daysAgo - 1} days`, admin ? admin.id : null
+        );
+        const oid = Number(r.lastInsertRowid);
+        for (const s of picks) {
+          const price = s.on_sale && s.sale_cents ? s.sale_cents : s.price_cents;
+          await run('INSERT INTO order_items(order_id, script_id, title, price_cents) VALUES(?,?,?,?)', oid, s.id, s.title, price);
+          await run(`INSERT OR IGNORE INTO entitlements(user_id, script_id, order_id, source, granted_at)
+               VALUES(?,?,?,'purchase', datetime('now', ?))`, u.id, s.id, oid, `-${daysAgo - 1} days`);
+        }
+      });
+
+      /* about two thirds of buyers leave a review */
+      if (i % 3 !== 2) {
+        const [rating, body] = REVIEW_TEXTS[reviewIdx++ % REVIEW_TEXTS.length];
+        await run(`INSERT OR IGNORE INTO reviews(user_id, script_id, rating, body, created_at)
+             VALUES(?,?,?,?, datetime('now', ?))`, u.id, picks[0].id, rating, body, `-${Math.max(1, daysAgo - 3)} days`);
       }
-      for (let k = 0; k < (i % 7) + 1; k++) {
-        run('INSERT OR IGNORE INTO post_likes(post_id, user_id) VALUES(?,?)', pid, everyone[(i + k * 3) % everyone.length].id);
-      }
-      if (i % 3 === 0) {
-        run(`INSERT INTO comments(post_id, user_id, body, created_at) VALUES(?,?,?, datetime('now', ?))`,
-          pid, everyone[(i + 4) % everyone.length].id,
-          ['Same experience here, can confirm.', 'This is really useful, thanks for writing it up.',
-            'Try bumping the tolerance in config.yml — fixed it for me.',
-            'Screenshots or it did not happen (please post screenshots).'][i % 4],
-          `-${POSTS.length - i - 1} days`);
-      }
+    }
+
+    /* one order sitting in the admin queue, so the dashboard has something to verify */
+    const waiting = users[3];
+    const target = scripts[6];
+    await tx(async () => {
+      const r = await run(
+        `INSERT INTO orders(ref, user_id, status, total_cents, method, txn_ref, note, created_at, claimed_at)
+         VALUES(?,?,'awaiting_verification',?,?,?,?, datetime('now','-3 hours'), datetime('now','-2 hours'))`,
+        makeRef('BF'), waiting.id, target.price_cents, 'Easypaisa', 'TXN884120',
+        'Paid from my brother’s account, name will not match mine.'
+      );
+      await run('INSERT INTO order_items(order_id, script_id, title, price_cents) VALUES(?,?,?,?)',
+        Number(r.lastInsertRowid), target.id, target.title, target.price_cents);
     });
-  });
-  const staff = get("SELECT * FROM users WHERE is_primary = 1");
-  if (staff) {
-    run(`INSERT INTO posts(user_id, channel, body, pinned, created_at) VALUES(?,?,?,1, datetime('now','-1 day'))`,
-      staff.id, 'general',
-      'Welcome to the BlockForge community. Use #script-help for support, #showcase for builds, and tag your posts so people can find them later. Every purchase is delivered by a human within 24 hours — if yours is late, post here and we will chase it. #welcome #rules');
   }
+
+  /* community */
+  if ((await get('SELECT COUNT(*) n FROM posts')).n === 0) {
+    const everyone = await all('SELECT * FROM users');
+    for (const [i, [channel, body]] of POSTS.entries()) {
+      const author = everyone[(i * 5 + 1) % everyone.length];
+      await tx(async () => {
+        const r = await run(`INSERT INTO posts(user_id, channel, body, created_at) VALUES(?,?,?, datetime('now', ?))`,
+          author.id, channel, body, `-${POSTS.length - i} days`);
+        const pid = Number(r.lastInsertRowid);
+        for (const t of (body.match(/#[a-z0-9_]{2,24}/gi) || [])) {
+          await run('INSERT OR IGNORE INTO post_tags(post_id, tag) VALUES(?,?)', pid, t.slice(1).toLowerCase());
+        }
+        for (let k = 0; k < (i % 7) + 1; k++) {
+          await run('INSERT OR IGNORE INTO post_likes(post_id, user_id) VALUES(?,?)', pid, everyone[(i + k * 3) % everyone.length].id);
+        }
+        if (i % 3 === 0) {
+          await run(`INSERT INTO comments(post_id, user_id, body, created_at) VALUES(?,?,?, datetime('now', ?))`,
+            pid, everyone[(i + 4) % everyone.length].id,
+            ['Same experience here, can confirm.', 'This is really useful, thanks for writing it up.',
+              'Try bumping the tolerance in config.yml — fixed it for me.',
+              'Screenshots or it did not happen (please post screenshots).'][i % 4],
+            `-${POSTS.length - i - 1} days`);
+        }
+      });
+    }
+    const staff = await get("SELECT * FROM users WHERE is_primary = 1");
+    if (staff) {
+      await run(`INSERT INTO posts(user_id, channel, body, pinned, created_at) VALUES(?,?,?,1, datetime('now','-1 day'))`,
+        staff.id, 'general',
+        'Welcome to the BlockForge community. Use #script-help for support, #showcase for builds, and tag your posts so people can find them later. Every purchase is delivered by a human within 24 hours — if yours is late, post here and we will chase it. #welcome #rules');
+    }
+  }
+
+  /* custom requests */
+  if ((await get('SELECT COUNT(*) n FROM custom_requests')).n === 0) {
+    const u = await all("SELECT * FROM users WHERE role='customer'");
+    await run(`INSERT INTO custom_requests(ref, user_id, contact, title, category, platform, mc_version, budget_cents, deadline, description, status, created_at)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?, datetime('now','-4 days'))`,
+      makeRef('REQ'), u[1].id, u[1].email, 'Seasonal event framework with a leaderboard',
+      'plugin', 'Paper / Spigot', '1.21', 25000, 'Before the winter break',
+      'We run four seasonal events a year and rebuild the scoring by hand every time. I want one framework where staff define an event (start, end, scoring rules, rewards) from a config, players see a live leaderboard on a scoreboard and in a GUI, and rewards pay out automatically when the event closes. Must survive restarts and work across two servers behind Velocity.',
+      'quoted');
+    await run(`INSERT INTO custom_requests(ref, user_id, contact, title, category, platform, mc_version, budget_cents, deadline, description, status, created_at)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?, datetime('now','-1 day'))`,
+      makeRef('REQ'), u[5].id, u[5].email, 'Discord bridge with role sync',
+      'bot', 'Velocity / BungeeCord', '1.21', 12000, 'No rush',
+      'Two-way chat bridge between the server and our Discord, plus role sync: when someone buys a rank in-game they get the matching Discord role, and losing the rank removes it. Needs to handle people leaving and rejoining the Discord without losing their link.',
+      'new');
+    await run('UPDATE custom_requests SET quote_cents = ?, admin_note = ? WHERE status = ?',
+      32000, 'Scoped at roughly 14 days. Quote covers the framework, two example events and the Velocity sync layer.', 'quoted');
+  }
+
+  await setSetting('site_name', 'BlockForge');
+
+  console.log('');
+  console.log('  Seed complete');
+  console.log('  ------------------------------------------------');
+  console.log(`  Scripts     ${(await get('SELECT COUNT(*) n FROM scripts')).n}`);
+  console.log(`  Users       ${(await get('SELECT COUNT(*) n FROM users')).n}`);
+  console.log(`  Orders      ${(await get('SELECT COUNT(*) n FROM orders')).n}`);
+  console.log(`  Reviews     ${(await get('SELECT COUNT(*) n FROM reviews')).n}`);
+  console.log(`  Posts       ${(await get('SELECT COUNT(*) n FROM posts')).n}`);
+  console.log('  ------------------------------------------------');
+  console.log(`  Primary admin : ${ADMIN_USER} / ${ADMIN_PASS}`);
+  console.log('  Staff admin   : IronStaff / StaffKey#2024');
+  console.log('  Any customer  : e.g. CobbleCrafter / demo1234');
+  console.log('');
 }
 
-/* custom requests */
-if (get('SELECT COUNT(*) n FROM custom_requests').n === 0) {
-  const u = all("SELECT * FROM users WHERE role='customer'");
-  run(`INSERT INTO custom_requests(ref, user_id, contact, title, category, platform, mc_version, budget_cents, deadline, description, status, created_at)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?, datetime('now','-4 days'))`,
-    makeRef('REQ'), u[1].id, u[1].email, 'Seasonal event framework with a leaderboard',
-    'plugin', 'Paper / Spigot', '1.21', 25000, 'Before the winter break',
-    'We run four seasonal events a year and rebuild the scoring by hand every time. I want one framework where staff define an event (start, end, scoring rules, rewards) from a config, players see a live leaderboard on a scoreboard and in a GUI, and rewards pay out automatically when the event closes. Must survive restarts and work across two servers behind Velocity.',
-    'quoted');
-  run(`INSERT INTO custom_requests(ref, user_id, contact, title, category, platform, mc_version, budget_cents, deadline, description, status, created_at)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?, datetime('now','-1 day'))`,
-    makeRef('REQ'), u[5].id, u[5].email, 'Discord bridge with role sync',
-    'bot', 'Velocity / BungeeCord', '1.21', 12000, 'No rush',
-    'Two-way chat bridge between the server and our Discord, plus role sync: when someone buys a rank in-game they get the matching Discord role, and losing the rank removes it. Needs to handle people leaving and rejoining the Discord without losing their link.',
-    'new');
-  run('UPDATE custom_requests SET quote_cents = ?, admin_note = ? WHERE status = ?',
-    32000, 'Scoped at roughly 14 days. Quote covers the framework, two example events and the Velocity sync layer.', 'quoted');
-}
-
-setSetting('site_name', 'BlockForge');
-
-console.log('');
-console.log('  Seed complete');
-console.log('  ------------------------------------------------');
-console.log(`  Scripts     ${get('SELECT COUNT(*) n FROM scripts').n}`);
-console.log(`  Users       ${get('SELECT COUNT(*) n FROM users').n}`);
-console.log(`  Orders      ${get('SELECT COUNT(*) n FROM orders').n}`);
-console.log(`  Reviews     ${get('SELECT COUNT(*) n FROM reviews').n}`);
-console.log(`  Posts       ${get('SELECT COUNT(*) n FROM posts').n}`);
-console.log('  ------------------------------------------------');
-console.log(`  Primary admin : ${ADMIN_USER} / ${ADMIN_PASS}`);
-console.log('  Staff admin   : IronStaff / StaffKey#2024');
-console.log('  Any customer  : e.g. CobbleCrafter / demo1234');
-console.log('');
+seed().catch((error) => {
+  console.error(error.message);
+  process.exitCode = 1;
+}).finally(() => db.close());

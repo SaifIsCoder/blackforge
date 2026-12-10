@@ -12,11 +12,15 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "seed": "node src/seed.js",
+    "setup:admin": "node tools/setup-admin.js",
     "reset": "node src/seed.js --reset",
     "textures": "node tools/gen-textures.js",
     "smoke": "node tools/smoke.js"
   },
   "dependencies": {
+    "@libsql/client": "^0.18.0",
+    "@sfpy/node-core": "0.3.7",
+    "@vercel/blob": "^2.9.0",
     "express": "^4.21.2",
     "nodemailer": "^6.9.16"
   }

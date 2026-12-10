@@ -41,7 +41,7 @@ function setCookie(res, name, value, maxAgeMs) {
     'SameSite=Lax',
     `Max-Age=${Math.floor(maxAgeMs / 1000)}`,
   ];
-  if (process.env.SECURE_COOKIES === '1') bits.push('Secure');
+  if (process.env.VERCEL || process.env.SECURE_COOKIES === '1') bits.push('Secure');
   appendCookie(res, bits.join('; '));
 }
 function clearCookie(res, name) {
@@ -53,25 +53,25 @@ function appendCookie(res, str) {
 }
 
 /* ---------- sessions ---------- */
-function createSession(res, user, scope) {
+async function createSession(res, user, scope) {
   const token = crypto.randomBytes(32).toString('base64url');
   const days = scope === 'admin' ? 1 : 30;
-  run(
+  await run(
     "INSERT INTO sessions(token, user_id, scope, expires_at) VALUES(?,?,?, datetime('now', ?))",
     token, user.id, scope, `+${days} days`
   );
   setCookie(res, scope === 'admin' ? ADMIN_COOKIE : CUSTOMER_COOKIE, token, days * DAY);
   return token;
 }
-function destroySession(req, res, scope) {
+async function destroySession(req, res, scope) {
   const name = scope === 'admin' ? ADMIN_COOKIE : CUSTOMER_COOKIE;
   const token = parseCookies(req)[name];
-  if (token) run('DELETE FROM sessions WHERE token = ?', token);
+  if (token) await run('DELETE FROM sessions WHERE token = ?', token);
   clearCookie(res, name);
 }
-function userFromToken(token, scope) {
+async function userFromToken(token, scope) {
   if (!token) return null;
-  const row = get(
+  const row = await get(
     `SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.token = ? AND s.scope = ? AND s.expires_at > datetime('now')`,
     token, scope
@@ -81,11 +81,11 @@ function userFromToken(token, scope) {
 }
 
 /* Attaches req.user (customer scope) and req.admin (admin scope). */
-function attachUser(req, res, next) {
+async function attachUser(req, res, next) {
   const c = parseCookies(req);
   req.cookiesParsed = c;
-  req.user = userFromToken(c[CUSTOMER_COOKIE], 'customer');
-  const adm = userFromToken(c[ADMIN_COOKIE], 'admin');
+  req.user = await userFromToken(c[CUSTOMER_COOKIE], 'customer');
+  const adm = await userFromToken(c[ADMIN_COOKIE], 'admin');
   req.admin = adm && adm.role === 'admin' ? adm : null;
   next();
 }
@@ -102,22 +102,24 @@ const requirePrimary = (req, res, next) =>
     : res.status(403).json({ error: 'Only the primary admin can do this.' });
 
 /* ---------- brute-force guard ---------- */
-const attempts = new Map();
-function throttle(key, max, windowMs) {
+let cleanupAfter = 0;
+async function throttle(key, max, windowMs) {
   const now = Date.now();
-  const rec = attempts.get(key);
-  if (!rec || now - rec.start > windowMs) {
-    attempts.set(key, { start: now, n: 1 });
-    return true;
+  if (now >= cleanupAfter) {
+    cleanupAfter = now + 300000;
+    await run('DELETE FROM rate_limits WHERE expires_at <= ?', now);
+    await run("DELETE FROM sessions WHERE expires_at <= datetime('now')");
   }
-  rec.n++;
-  return rec.n <= max;
+  const { attempts } = await get(
+    `INSERT INTO rate_limits(key, attempts, expires_at) VALUES(?, 1, ?)
+     ON CONFLICT(key) DO UPDATE SET
+       attempts = CASE WHEN expires_at <= ? THEN 1 ELSE attempts + 1 END,
+       expires_at = CASE WHEN expires_at <= ? THEN excluded.expires_at ELSE expires_at END
+     RETURNING attempts`,
+    key, now + windowMs, now, now
+  );
+  return attempts <= max;
 }
-setInterval(() => {
-  const now = Date.now();
-  for (const [k, v] of attempts) if (now - v.start > 900000) attempts.delete(k);
-  try { run("DELETE FROM sessions WHERE expires_at <= datetime('now')"); } catch {}
-}, 300000).unref();
 
 function publicUser(u) {
   if (!u) return null;
@@ -127,8 +129,8 @@ function publicUser(u) {
     whatsapp: u.whatsapp, created_at: u.created_at,
   };
 }
-function adminRecipients() {
-  return all("SELECT id, username, email, whatsapp FROM users WHERE role = 'admin' AND banned = 0");
+async function adminRecipients() {
+  return await all("SELECT id, username, email, whatsapp FROM users WHERE role = 'admin' AND banned = 0");
 }
 
 module.exports = {

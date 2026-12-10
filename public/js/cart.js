@@ -19,6 +19,8 @@ document.addEventListener('bf:ready', async () => {
   let methods = [];
   try { ({ methods } = await api('/api/payment-methods')); } catch {}
   let chosen = methods[0] ? methods[0].id : '';
+  const safepay = methods.length === 1 && chosen === 'safepay';
+  const payLabel = (total) => safepay ? 'Continue to Safepay' : 'Pay ' + money(total);
 
   async function load() {
     let cart;
@@ -84,13 +86,14 @@ document.addEventListener('bf:ready', async () => {
                   <span class="grow">${esc(m.label)}</span>
                 </label>`).join('')}
             </div>
-            <button class="btn emerald block lg" id="pay" style="margin-top:14px">Pay ${money(cart.total)}</button>
+            <button class="btn emerald block lg" id="pay" style="margin-top:14px">${payLabel(cart.total)}</button>
             <p class="muted center" style="margin:12px 0 0;font-size:14.5px">
-              We generate your payment details on the next screen. Nothing is charged automatically and no card details are ever entered here.
+              ${safepay ? 'Use Safepay’s sandbox checkout. Your downloads unlock when Safepay confirms payment.'
+                : 'We generate your payment details on the next screen. Nothing is charged automatically and no card details are ever entered here.'}
             </p>
           </div>
 
-          <div class="panel">
+          ${safepay ? '' : `<div class="panel">
             <h3 class="panel-title">After you pay</h3>
             <ol class="muted" style="margin:0;padding-left:22px;font-size:15.5px">
               <li>Send the exact total using your order reference.</li>
@@ -98,7 +101,7 @@ document.addEventListener('bf:ready', async () => {
               <li>Every admin is alerted by email and WhatsApp.</li>
               <li>Your files unlock within ${(State.config || {}).payment_window_hours || 24} hours.</li>
             </ol>
-          </div>
+          </div>`}
         </aside>
       </div>`;
 
@@ -132,7 +135,7 @@ document.addEventListener('bf:ready', async () => {
       } catch (err) {
         toast(err.message, 'err');
         btn.disabled = false;
-        btn.textContent = 'Pay ' + money(cart.total);
+        btn.textContent = payLabel(cart.total);
       }
     };
   }
