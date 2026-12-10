@@ -15,6 +15,10 @@ const events = new Set([
   'checkout.session.expired',
 ]);
 
+function checkoutError(code, message) {
+  return Object.assign(new Error(message), { code });
+}
+
 function testConfig() {
   const secret = process.env.STRIPE_SECRET_KEY || '';
   const signingSecret = process.env.STRIPE_WEBHOOK_SECRET || '';
@@ -50,7 +54,7 @@ function matchesOrder(session, order) {
 async function createSession(stripe, config, order, attempt) {
   const items = await all('SELECT title, price_cents FROM order_items WHERE order_id = ? ORDER BY id', order.id);
   if (!items.length || items.reduce((sum, item) => sum + item.price_cents, 0) !== order.total_cents) {
-    throw new Error('Stripe order items no longer match the checkout total.');
+    throw checkoutError('order_total_mismatch', 'Stripe order items no longer match the checkout total.');
   }
   const orderUrl = new URL('/order.html', config.origin);
   orderUrl.searchParams.set('ref', order.ref);
@@ -69,7 +73,7 @@ async function createSession(stripe, config, order, attempt) {
     })),
   }, { idempotencyKey: `blackforge-checkout-${order.ref}-${attempt.attempt}` });
   if (!matchesOrder(session, order) || !/^cs_test_\w+$/.test(session.id)) {
-    throw new Error('Stripe returned an unexpected Checkout Session.');
+    throw checkoutError('session_order_mismatch', 'Stripe returned an unexpected Checkout Session.');
   }
   const binding = await run(
     "UPDATE stripe_checkout_attempts SET session_id = ?, state = 'open' WHERE order_id = ? AND attempt = ? AND state = 'creating'",
@@ -77,7 +81,9 @@ async function createSession(stripe, config, order, attempt) {
   );
   if (!binding.changes) {
     const saved = await latestAttempt(order.id);
-    if (saved?.session_id !== session.id) throw new Error('Stripe checkout changed before it was opened.');
+    if (saved?.session_id !== session.id) {
+      throw checkoutError('session_binding_changed', 'Stripe checkout changed before it was opened.');
+    }
   }
   return session;
 }
@@ -95,7 +101,7 @@ async function fulfillPaidSession(session, order) {
 async function retrieveCheckout(stripe, order, attempt) {
   const session = await stripe.checkout.sessions.retrieve(attempt.session_id);
   if (!matchesOrder(session, order) || session.id !== attempt.session_id) {
-    throw new Error('Stripe returned an unexpected Checkout Session.');
+    throw checkoutError('session_order_mismatch', 'Stripe returned an unexpected Checkout Session.');
   }
   await fulfillPaidSession(session, order);
   return session;
@@ -142,7 +148,7 @@ function checkoutResult(session) {
   if (session.status !== 'open') return { pending: true };
   const url = URL.parse(session.url || '');
   if (!url || url.origin !== 'https://checkout.stripe.com' || url.username || url.password) {
-    throw new Error('Stripe did not return a hosted checkout URL.');
+    throw checkoutError('unexpected_checkout_url', 'Stripe did not return a hosted checkout URL.');
   }
   return { url: url.href };
 }

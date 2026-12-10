@@ -167,11 +167,20 @@ router.post('/orders/:ref/stripe-checkout', A.requireAuth, U.asyncRoute(async (r
     const current = await get('SELECT * FROM orders WHERE id = ?', order.id);
     res.json(current.status === 'awaiting_payment' ? checkout : { order: await orderPayload(current) });
   } catch (error) {
+    console.error('[stripe checkout]', {
+      type: error.type || error.name,
+      code: error.code,
+      status: error.statusCode,
+      requestId: error.requestId,
+    });
     if (['StripeAuthenticationError', 'StripePermissionError'].includes(error.type)) {
       return res.status(503).json({ error: 'The Stripe Test key is invalid or lacks checkout permissions.' });
     }
     if (error.type === 'StripeIdempotencyError' || error.type === 'StripeRateLimitError') {
       return res.status(503).set('Retry-After', '2').json({ error: 'Stripe is still opening checkout. Try again in a moment.' });
+    }
+    if (error.code === 'amount_too_small') {
+      return res.status(422).json({ error: 'This order is below the minimum payment amount for Stripe. Your order is saved.' });
     }
     res.status(502).json({ error: 'Stripe could not open checkout. Your order is saved. Try again shortly.' });
   }
