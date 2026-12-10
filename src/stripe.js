@@ -60,6 +60,8 @@ async function createSession(stripe, config, order, attempt) {
   orderUrl.searchParams.set('ref', order.ref);
   const cancelUrl = orderUrl.href;
   orderUrl.searchParams.set('payment', 'returned');
+  // Version the key with the request format. Bound sessions are retrieved by ID.
+  const idempotencyKey = `blackforge-checkout-v2-${order.ref}-${attempt.attempt}`;
   const session = await stripe.checkout.sessions.create({
     mode: 'payment',
     client_reference_id: order.ref,
@@ -70,7 +72,7 @@ async function createSession(stripe, config, order, attempt) {
       quantity: 1,
       price_data: { currency, unit_amount: item.price_cents, product_data: { name: item.title } },
     })),
-  }, { idempotencyKey: `blackforge-checkout-${order.ref}-${attempt.attempt}` });
+  }, { idempotencyKey });
   if (!matchesOrder(session, order) || !/^cs_test_\w+$/.test(session.id)) {
     throw checkoutError('session_order_mismatch', 'Stripe returned an unexpected Checkout Session.');
   }
