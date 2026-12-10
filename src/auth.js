@@ -57,8 +57,8 @@ async function createSession(res, user, scope) {
   const token = crypto.randomBytes(32).toString('base64url');
   const days = scope === 'admin' ? 1 : 30;
   await run(
-    "INSERT INTO sessions(token, user_id, scope, expires_at) VALUES(?,?,?, datetime('now', ?))",
-    token, user.id, scope, `+${days} days`
+    'INSERT INTO sessions(token, user_id, scope, expires_at) VALUES(?,?,?,?)',
+    token, user.id, scope, new Date(Date.now() + days * DAY).toISOString().slice(0, 19).replace('T', ' ')
   );
   setCookie(res, scope === 'admin' ? ADMIN_COOKIE : CUSTOMER_COOKIE, token, days * DAY);
   return token;
@@ -113,8 +113,8 @@ async function throttle(key, max, windowMs) {
   const { attempts } = await get(
     `INSERT INTO rate_limits(key, attempts, expires_at) VALUES(?, 1, ?)
      ON CONFLICT(key) DO UPDATE SET
-       attempts = CASE WHEN expires_at <= ? THEN 1 ELSE attempts + 1 END,
-       expires_at = CASE WHEN expires_at <= ? THEN excluded.expires_at ELSE expires_at END
+       attempts = CASE WHEN rate_limits.expires_at <= ? THEN 1 ELSE rate_limits.attempts + 1 END,
+       expires_at = CASE WHEN rate_limits.expires_at <= ? THEN excluded.expires_at ELSE rate_limits.expires_at END
      RETURNING attempts`,
     key, now + windowMs, now, now
   );

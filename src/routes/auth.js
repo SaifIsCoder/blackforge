@@ -29,11 +29,10 @@ router.post('/register', asyncRoute(async (req, res) => {
     if (await get('SELECT id FROM users WHERE email = ?', email)) {
       return { error: 'An account with that email already exists.' };
     }
-    const r = await run(
-      'INSERT INTO users(username, email, pass_hash, role, skin) VALUES(?,?,?,?,?)',
+    const created = await get(
+      'INSERT INTO users(username, email, pass_hash, role, skin) VALUES(?,?,?,?,?) RETURNING *',
       username, email, hash, 'customer', skins[Math.floor(Math.random() * skins.length)]
     );
-    const created = await get('SELECT * FROM users WHERE id = ?', Number(r.lastInsertRowid));
     await run('INSERT INTO notifications(user_id, kind, title, body, link) VALUES(?,?,?,?,?)',
       created.id, 'welcome', 'Welcome to BlockForge', 'Your account is ready. Browse the shop to get started.', '/scripts.html');
     return { user: created };

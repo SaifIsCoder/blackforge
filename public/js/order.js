@@ -29,7 +29,10 @@ document.addEventListener('bf:ready', async () => {
 
     const o = data.order;
     const method = data.method;
-    const safepay = o.safepay;
+    const providerId = o.hosted_provider;
+    const provider = { stripe: 'Stripe', safepay: 'Safepay' }[providerId];
+    const retryPayment = ['expired', 'failed'].includes(o.payment_attempt);
+    const waitingForPayment = !retryPayment && (returnedFromCheckout || o.payment_attempt === 'pending');
     const st = STATUS[o.status] || STATUS.awaiting_payment;
     const hours = o.window_hours || 24;
     const proofLimit = State.config?.proof_limit_mb || 4;
@@ -54,7 +57,7 @@ document.addEventListener('bf:ready', async () => {
 
       ${o.status === 'paid' ? `
         <div class="notice" style="margin-bottom:20px">
-          <b>${safepay ? 'Your downloads are ready.' : 'All done.'}</b>
+          <b>${provider ? 'Your downloads are ready.' : 'All done.'}</b>
           ${o.items.length} file${o.items.length === 1 ? '' : 's'} unlocked.
           <a href="/account.html#library">Open your library</a>.
         </div>` : ''}
@@ -67,15 +70,17 @@ document.addEventListener('bf:ready', async () => {
 
       <div class="order-grid">
         <div class="stack">
-          ${safepay && o.status === 'awaiting_payment' ? `
+          ${provider && o.status === 'awaiting_payment' ? `
           <section class="panel">
-            <h2 class="panel-title">Safepay Sandbox</h2>
-            ${returnedFromCheckout
-              ? '<p class="muted" role="status">Waiting for Safepay to confirm payment.</p><button class="btn" id="refresh-payment">Check payment status</button>'
-              : '<p class="muted">Use Safepay’s test checkout to pay and unlock your downloads.</p><button class="btn emerald" id="pay-safepay">Pay with Safepay</button>'}
+            <h2 class="panel-title">${esc(o.method)}</h2>
+            ${waitingForPayment
+              ? `<p class="muted" role="status">Waiting for ${provider} to confirm payment.</p><button class="btn" id="refresh-payment">Check payment status</button>`
+              : `<p class="muted">${retryPayment ? 'The previous payment did not complete. You can try again.'
+                : `Pay on ${provider}’s hosted test checkout to unlock your downloads.`}</p>
+                <button class="btn emerald" id="hosted-checkout">${retryPayment ? 'Try again with' : 'Pay with'} ${provider}</button>`}
           </section>` : ''}
 
-          ${!safepay && o.status === 'awaiting_payment' ? `
+          ${!provider && o.status === 'awaiting_payment' ? `
           <section class="panel">
             <h2 class="panel-title">1. Send exactly this amount</h2>
             <div class="row" style="gap:20px;align-items:center;margin-bottom:16px">
@@ -121,13 +126,13 @@ document.addEventListener('bf:ready', async () => {
 
           ${o.status !== 'awaiting_payment' ? `
           <section class="panel">
-            <h2 class="panel-title">${safepay ? 'Payment details' : 'Payment details you sent'}</h2>
+            <h2 class="panel-title">${provider ? 'Payment details' : 'Payment details you sent'}</h2>
             <div class="kv"><span class="muted">Method</span><b>${esc(o.method)}</b></div>
             <div class="kv"><span class="muted">Amount</span><b>${money(o.total_cents)}</b></div>
             <div class="kv"><span class="muted">Reference</span><b>${esc(o.ref)}</b></div>
             ${o.txn_ref ? `<div class="kv"><span class="muted">Transaction ID</span><b>${esc(o.txn_ref)}</b></div>` : ''}
             ${o.note ? `<div class="kv"><span class="muted">Your note</span><b>${esc(o.note)}</b></div>` : ''}
-            ${safepay ? '' : `<div class="kv"><span class="muted">Receipt attached</span><b>${o.has_proof ? 'yes' : 'no'}</b></div>`}
+            ${provider ? '' : `<div class="kv"><span class="muted">Receipt attached</span><b>${o.has_proof ? 'yes' : 'no'}</b></div>`}
           </section>` : ''}
         </div>
 
@@ -139,7 +144,7 @@ document.addEventListener('bf:ready', async () => {
                 <span class="slot sm"><img src="${tex(i.icon)}" alt=""></span>
                 <a class="grow" href="/script.html?s=${encodeURIComponent(i.slug)}" style="font-size:15.5px">${esc(i.title)}</a>
                 <span class="price" style="font-size:18px">${money(i.price_cents)}</span>
-                ${safepay && o.status === 'paid' ? `<a class="btn emerald sm" href="/api/download/${encodeURIComponent(i.slug)}"
+                ${provider && o.status === 'paid' ? `<a class="btn emerald sm" href="/api/download/${encodeURIComponent(i.slug)}"
                   aria-label="Download ${esc(i.title)}">Download</a>` : ''}
               </div>`).join('')}
             <hr class="mc">
@@ -150,12 +155,12 @@ document.addEventListener('bf:ready', async () => {
             <h3 class="panel-title">Progress</h3>
             <ul class="steps">
               <li class="${stepIndex > 0 ? 'done' : 'now'}"><span class="dot"></span><span><b>Order created</b><br><span class="muted" style="font-size:14.5px">${esc(timeAgo(o.created_at))}</span></span></li>
-              ${safepay ? `
-              <li class="${o.status === 'paid' ? 'done' : ''}"><span class="dot"></span><span><b>Safepay confirms and unlocks</b><br><span class="muted" style="font-size:14.5px">${o.verified_at ? esc(timeAgo(o.verified_at)) : 'waiting for payment'}</span></span></li>` : `
+              ${provider ? `
+              <li class="${o.status === 'paid' ? 'done' : ''}"><span class="dot"></span><span><b>${provider} confirms and unlocks</b><br><span class="muted" style="font-size:14.5px">${o.verified_at ? esc(timeAgo(o.verified_at)) : 'waiting for payment'}</span></span></li>` : `
               <li class="${stepIndex > 1 ? 'done' : stepIndex === 1 ? 'now' : ''}"><span class="dot"></span><span><b>You report the payment</b><br><span class="muted" style="font-size:14.5px">${o.claimed_at ? esc(timeAgo(o.claimed_at)) : 'waiting for you'}</span></span></li>
               <li class="${stepIndex > 1 ? 'done' : ''}"><span class="dot"></span><span><b>Admin verifies and unlocks</b><br><span class="muted" style="font-size:14.5px">${o.verified_at ? esc(timeAgo(o.verified_at)) : 'within ' + hours + ' hours'}</span></span></li>`}
             </ul>
-            ${!safepay && o.status === 'awaiting_payment' ? `<button class="btn sm block" id="cancel" style="margin-top:14px">Cancel this order</button>` : ''}
+            ${!provider && o.status === 'awaiting_payment' ? `<button class="btn sm block" id="cancel" style="margin-top:14px">Cancel this order</button>` : ''}
           </div>
 
           <div class="panel">
@@ -166,17 +171,18 @@ document.addEventListener('bf:ready', async () => {
         </aside>
       </div>`;
 
-    const safepayButton = document.getElementById('pay-safepay');
-    if (safepayButton) {
-      safepayButton.onclick = async () => {
-        safepayButton.disabled = true;
+    const checkoutButton = document.getElementById('hosted-checkout');
+    if (checkoutButton) {
+      checkoutButton.onclick = async () => {
+        checkoutButton.disabled = true;
         try {
-          const result = await api(`/api/orders/${encodeURIComponent(o.ref)}/safepay-checkout`, { method: 'POST' });
+          const result = await api(`/api/orders/${encodeURIComponent(o.ref)}/${providerId}-checkout`, { method: 'POST' });
           if (result.url) location.assign(result.url);
+          else if (result.pending) location.assign(`/order.html?ref=${encodeURIComponent(ref)}&payment=returned`);
           else await load();
         } catch (e) {
           toast(e.message, 'err');
-          safepayButton.disabled = false;
+          checkoutButton.disabled = false;
         }
       };
     }
@@ -188,7 +194,7 @@ document.addEventListener('bf:ready', async () => {
       const checkPayment = async () => {
         try {
           const result = await api('/api/orders/' + encodeURIComponent(ref));
-          if (result.order.status !== 'awaiting_payment') {
+          if (result.order.status !== 'awaiting_payment' || ['expired', 'failed'].includes(result.order.payment_attempt)) {
             await load();
             return;
           }

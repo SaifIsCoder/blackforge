@@ -20,8 +20,11 @@
   "dependencies": {
     "@libsql/client": "^0.18.0",
     "@sfpy/node-core": "0.3.7",
+    "@supabase/supabase-js": "^2.120.0",
     "@vercel/blob": "^2.9.0",
     "express": "^4.21.2",
-    "nodemailer": "^6.9.16"
+    "nodemailer": "^6.9.16",
+    "pg": "^8.23.1",
+    "stripe": "^23.3.0"
   }
 }

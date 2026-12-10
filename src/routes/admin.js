@@ -2,7 +2,7 @@
 const express = require('express');
 const { all, get, run, tx, setting, setSetting, allSettings, paymentMethods, audit } = require('../db');
 const { storeFile, findFile, sendFile, uploadLimit } = require('../files');
-const { isSafepayOrder, fulfillOrder } = require('../order-payment');
+const { hostedMethod, STRIPE_METHOD, fulfillOrder } = require('../order-payment');
 const A = require('../auth');
 const U = require('../util');
 const N = require('../notify');
@@ -106,14 +106,13 @@ router.post('/scripts', U.asyncRoute(async (req, res) => {
   while (await get('SELECT 1 FROM scripts WHERE slug = ?', slug)) slug = `${U.slugify(f.title)}-${++n}`;
 
   const id = await tx(async () => {
-    const r = await run(
+    const { id: sid } = await get(
       `INSERT INTO scripts(slug, title, tagline, description, install_notes, price_cents, category,
         platform, version, mc_versions, icon, rarity, featured, active, file_name)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
       slug, f.title, f.tagline, f.description, f.install_notes, f.price_cents, f.category,
       f.platform, f.version, f.mc_versions, f.icon, f.rarity, f.featured, f.active, `${slug}.zip`
     );
-    const sid = Number(r.lastInsertRowid);
     await writeFeatures(sid, req.body.features);
     return sid;
   });
@@ -138,17 +137,29 @@ router.patch('/scripts/:id', U.asyncRoute(async (req, res) => {
 }));
 
 router.delete('/scripts/:id', U.asyncRoute(async (req, res) => {
-  const s = await get('SELECT * FROM scripts WHERE id = ?', Number(req.params.id) || 0);
-  if (!s) return res.status(404).json({ error: 'Script not found.' });
-  const sold = (await get('SELECT COUNT(*) n FROM entitlements WHERE script_id = ?', s.id)).n;
-  if (sold > 0 && req.query.force !== '1') {
-    await run('UPDATE scripts SET active = 0, featured = 0, on_sale = 0 WHERE id = ?', s.id);
-    await audit(req.admin, 'script.retire', s.slug, { owners: sold });
-    return res.json({ ok: true, retired: true, message: `${sold} customer(s) own this script, so it was retired from the shop instead of deleted.` });
-  }
-  await run('DELETE FROM scripts WHERE id = ?', s.id);
-  await audit(req.admin, 'script.delete', s.slug, {});
-  res.json({ ok: true, deleted: true });
+  const result = await tx(async () => {
+    const s = await get('SELECT * FROM scripts WHERE id = ?', Number(req.params.id) || 0);
+    if (!s) return null;
+    const sold = (await get('SELECT COUNT(*) n FROM entitlements WHERE script_id = ?', s.id)).n;
+    const paymentPending = await get(
+      `SELECT 1 FROM order_items i JOIN orders o ON o.id = i.order_id
+       WHERE i.script_id = ? AND o.method = ? AND o.status = 'awaiting_payment' LIMIT 1`,
+      s.id, STRIPE_METHOD.label
+    );
+    if (paymentPending || (sold > 0 && req.query.force !== '1')) {
+      await run('UPDATE scripts SET active = 0, featured = 0, on_sale = 0 WHERE id = ?', s.id);
+      await audit(req.admin, 'script.retire', s.slug, { owners: sold });
+      const message = paymentPending
+        ? 'The script was retired from the shop and remains available for pending Stripe orders.'
+        : `${sold} customer(s) own this script, so it was retired from the shop instead of deleted.`;
+      return { ok: true, retired: true, message };
+    }
+    await run('DELETE FROM scripts WHERE id = ?', s.id);
+    await audit(req.admin, 'script.delete', s.slug, {});
+    return { ok: true, deleted: true };
+  });
+  if (!result) return res.status(404).json({ error: 'Script not found.' });
+  res.json(result);
 }));
 
 /* sale on / off - the shop and Sales page follow this flag automatically */
@@ -199,7 +210,7 @@ router.get('/orders', U.asyncRoute(async (req, res) => {
   res.json({
     orders: (await Promise.all((await all(sql, ...params)).map(async (o) => ({
       ref: o.ref, status: o.status, total_cents: o.total_cents, method: o.method,
-      safepay: isSafepayOrder(o),
+      hosted_provider: hostedMethod(o)?.id || null,
       txn_ref: o.txn_ref, note: o.note, admin_note: o.admin_note, proof_file: o.proof_file,
       created_at: o.created_at, claimed_at: o.claimed_at, verified_at: o.verified_at,
       user: { id: o.user_id, username: o.username, email: o.email },
@@ -220,7 +231,7 @@ router.get('/orders/:ref/proof', U.asyncRoute(async (req, res) => {
 router.post('/orders/:ref/verify', U.asyncRoute(async (req, res) => {
   const o = await get('SELECT * FROM orders WHERE ref = ?', req.params.ref);
   if (!o) return res.status(404).json({ error: 'Order not found.' });
-  if (isSafepayOrder(o)) return res.status(400).json({ error: 'Safepay confirms this order automatically.' });
+  if (hostedMethod(o)) return res.status(400).json({ error: 'The payment provider confirms this order automatically.' });
   if (o.status === 'paid') return res.status(400).json({ error: 'Already verified.' });
 
   const items = await fulfillOrder(o, {
@@ -246,7 +257,7 @@ router.post('/orders/:ref/verify', U.asyncRoute(async (req, res) => {
 router.post('/orders/:ref/reject', U.asyncRoute(async (req, res) => {
   const o = await get('SELECT * FROM orders WHERE ref = ?', req.params.ref);
   if (!o) return res.status(404).json({ error: 'Order not found.' });
-  if (isSafepayOrder(o)) return res.status(400).json({ error: 'Safepay handles this payment.' });
+  if (hostedMethod(o)) return res.status(400).json({ error: 'The payment provider handles this payment.' });
   const reason = U.clean(req.body.reason, 400) || 'We could not match your payment.';
   const update = await run("UPDATE orders SET status = 'rejected', admin_note = ? WHERE id = ? AND status = 'awaiting_verification'",
     reason, o.id);
@@ -408,9 +419,8 @@ router.post('/community/announce', U.asyncRoute(async (req, res) => {
   const body = U.clean(req.body.body, 1200);
   if (body.length < 2) return res.status(400).json({ error: 'Write an announcement first.' });
   const id = await tx(async () => {
-    const r = await run('INSERT INTO posts(user_id, channel, body, pinned) VALUES(?,?,?,1)', req.admin.id, 'general', body);
-    const pid = Number(r.lastInsertRowid);
-    for (const t of U.extractTags(body)) await run('INSERT OR IGNORE INTO post_tags(post_id, tag) VALUES(?,?)', pid, t);
+    const { id: pid } = await get('INSERT INTO posts(user_id, channel, body, pinned) VALUES(?,?,?,1) RETURNING id', req.admin.id, 'general', body);
+    for (const t of U.extractTags(body)) await run('INSERT INTO post_tags(post_id, tag) VALUES(?,?) ON CONFLICT DO NOTHING', pid, t);
     return pid;
   });
   await audit(req.admin, 'community.announce', id, {});

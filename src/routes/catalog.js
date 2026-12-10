@@ -1,6 +1,6 @@
 'use strict';
 const express = require('express');
-const { all, get, run, setting } = require('../db');
+const { all, get, run, setting, STRIPE_TEST_MODE } = require('../db');
 const { checkoutMethods } = require('../order-payment');
 const { proofLimit } = require('../files');
 const A = require('../auth');
@@ -12,7 +12,7 @@ router.get('/config', U.asyncRoute(async (req, res) => {
   res.json({
     site_name: await setting('site_name'),
     site_tagline: await setting('site_tagline'),
-    currency_symbol: await setting('currency_symbol'),
+    currency_symbol: STRIPE_TEST_MODE ? '$' : await setting('currency_symbol'),
     payment_window_hours: Number(await setting('payment_window_hours')) || 24,
     support_channel: await setting('support_channel'),
     proof_limit_mb: proofLimit,

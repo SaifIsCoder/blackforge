@@ -93,9 +93,8 @@ router.post('/posts', A.requireAuth, U.asyncRoute(async (req, res) => {
     return res.status(429).json({ error: 'Slow down a little - try again in a minute.' });
   }
   const id = await tx(async () => {
-    const r = await run('INSERT INTO posts(user_id, channel, body) VALUES(?,?,?)', req.user.id, channel, body);
-    const pid = Number(r.lastInsertRowid);
-    for (const t of U.extractTags(body)) await run('INSERT OR IGNORE INTO post_tags(post_id, tag) VALUES(?,?)', pid, t);
+    const { id: pid } = await get('INSERT INTO posts(user_id, channel, body) VALUES(?,?,?) RETURNING id', req.user.id, channel, body);
+    for (const t of U.extractTags(body)) await run('INSERT INTO post_tags(post_id, tag) VALUES(?,?) ON CONFLICT DO NOTHING', pid, t);
     return pid;
   });
   const p = await get(`SELECT p.*, u.username, u.skin, u.role FROM posts p JOIN users u ON u.id = p.user_id WHERE p.id = ?`, id);
