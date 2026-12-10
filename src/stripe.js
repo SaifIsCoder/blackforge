@@ -82,6 +82,33 @@ async function createSession(stripe, config, order, attempt) {
   return session;
 }
 
+async function fulfillPaidSession(session, order) {
+  if (session.status !== 'complete' || session.payment_status !== 'paid') return;
+  if (order.status === 'awaiting_payment') {
+    const reference = typeof session.payment_intent === 'string' ? session.payment_intent : session.id;
+    const items = await fulfillOrder(order, { transactionRef: reference });
+    if (items) await audit(null, 'order.stripe_paid', order.ref, { items: items.length });
+  }
+  await run("UPDATE stripe_checkout_attempts SET state = 'paid' WHERE session_id = ?", session.id);
+}
+
+async function retrieveCheckout(stripe, order, attempt) {
+  const session = await stripe.checkout.sessions.retrieve(attempt.session_id);
+  if (!matchesOrder(session, order) || session.id !== attempt.session_id) {
+    throw new Error('Stripe returned an unexpected Checkout Session.');
+  }
+  await fulfillPaidSession(session, order);
+  return session;
+}
+
+async function confirmCheckout(config, order) {
+  const attempt = await latestAttempt(order.id);
+  if (!attempt?.session_id || retryableStates.includes(attempt.state)) return { pending: false };
+  const session = await retrieveCheckout(client(config), order, attempt);
+  if (session.status === 'expired') await changeState(attempt, 'expired');
+  return { pending: session.status === 'complete' };
+}
+
 async function openCheckout(config, order) {
   const stripe = client(config);
   const now = Math.floor(Date.now() / 1000);
@@ -92,10 +119,7 @@ async function openCheckout(config, order) {
     attempt = await latestAttempt(order.id);
   }
   if (attempt?.session_id && !retryableStates.includes(attempt.state)) {
-    const existing = await stripe.checkout.sessions.retrieve(attempt.session_id);
-    if (!matchesOrder(existing, order) || existing.id !== attempt.session_id) {
-      throw new Error('Stripe returned an unexpected Checkout Session.');
-    }
+    const existing = await retrieveCheckout(stripe, order, attempt);
     if (existing.status !== 'expired') return checkoutResult(existing);
     await changeState(attempt, 'expired');
     attempt = await latestAttempt(order.id);
@@ -109,7 +133,7 @@ async function openCheckout(config, order) {
   }
   if (attempt.state === 'paid' || attempt.state === 'pending') return { pending: true };
   const session = attempt.session_id
-    ? await stripe.checkout.sessions.retrieve(attempt.session_id)
+    ? await retrieveCheckout(stripe, order, attempt)
     : await createSession(stripe, config, order, attempt);
   return checkoutResult(session);
 }
@@ -145,12 +169,7 @@ async function applyEvent(event) {
   if (!matchesOrder(session, order)) return false;
   if (session.payment_status === 'paid' && session.status === 'complete'
       && ['checkout.session.completed', 'checkout.session.async_payment_succeeded'].includes(event.type)) {
-    if (order.status === 'awaiting_payment') {
-      const reference = typeof session.payment_intent === 'string' ? session.payment_intent : session.id;
-      const items = await fulfillOrder(order, { transactionRef: reference });
-      if (items) await audit(null, 'order.stripe_paid', order.ref, { items: items.length });
-    }
-    await run("UPDATE stripe_checkout_attempts SET state = 'paid' WHERE session_id = ?", session.id);
+    await fulfillPaidSession(session, order);
   } else if (event.type === 'checkout.session.expired' && session.status === 'expired' && session.payment_status === 'unpaid') {
     await changeState(order, 'expired');
   } else if (event.type === 'checkout.session.async_payment_failed' && session.payment_status === 'unpaid') {
@@ -161,4 +180,4 @@ async function applyEvent(event) {
   return true;
 }
 
-module.exports = { testConfig, openCheckout, parseEvent, applyEvent, latestAttempt, minimumTotal, maximumTotal };
+module.exports = { testConfig, openCheckout, confirmCheckout, parseEvent, applyEvent, latestAttempt, minimumTotal, maximumTotal };

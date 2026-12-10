@@ -1,4 +1,6 @@
 'use strict';
+const { readFileSync } = require('node:fs');
+const path = require('node:path');
 const { Pool, types } = require('pg');
 
 const schemaName = 'blackforge';
@@ -18,10 +20,15 @@ function createPostgres(connectionString) {
     throw new Error('Use the Supabase PostgreSQL Session pooler connection string on port 5432.');
   }
   const local = !process.env.VERCEL && ['localhost', '127.0.0.1'].includes(url.hostname);
+  const supabaseHost = url.hostname.endsWith('.pooler.supabase.com') || /^db\.[a-z0-9]+\.supabase\.co$/.test(url.hostname);
+  const ssl = local ? false : { rejectUnauthorized: true };
+  if (supabaseHost) {
+    ssl.ca = readFileSync(path.join(__dirname, 'certs', 'supabase-prod-ca-2021.crt'), 'utf8');
+  }
   for (const option of ['sslmode', 'sslcert', 'sslkey', 'sslrootcert', 'ssl']) url.searchParams.delete(option);
   const pool = new Pool({
     connectionString: url.href,
-    ssl: !local ? { rejectUnauthorized: true } : false,
+    ssl,
     max: 2,
     allowExitOnIdle: true,
     connectionTimeoutMillis: 8000,

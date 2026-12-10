@@ -26,7 +26,8 @@ const namespace = STRIPE_TEST_MODE ? 'stripe-test' : SAFEPAY_SANDBOX ? 'sandbox'
 
 async function privateBucket() {
   const { data, error } = await supabase.storage.getBucket(bucket);
-  if (error || !data || data.public !== false) throw new Error('Configure a private Supabase Storage bucket.');
+  if (error || !data) throw new Error('Could not access the Supabase Storage bucket. Check the project URL, server key, and bucket name.');
+  if (data.public !== false) throw new Error('The Supabase Storage bucket must be private.');
   return supabase.storage.from(bucket);
 }
 
@@ -102,4 +103,23 @@ async function sendFile(res, file, key, inline = false) {
   await pipeline(Readable.fromWeb(file.stream), res);
 }
 
-module.exports = { storeFile, hasFile, findFile, sendFile, uploadLimit, proofLimit };
+async function checkSupabaseStorage() {
+  if (!supabase) throw new Error('Set SUPABASE_URL and SUPABASE_SECRET_KEY.');
+  const storage = await privateBucket();
+  const zip = Buffer.alloc(22);
+  zip.writeUInt32LE(0x06054b50); // End-of-central-directory record for an empty ZIP.
+  const key = await storeFile('scripts', 'supabase-check.zip', zip, 'application/zip');
+  try {
+    if (!await hasFile('scripts', key)) throw new Error('Supabase Storage could not find the uploaded check file.');
+    const file = await findFile('scripts', key);
+    if (!file || !Buffer.from(await new Response(file.stream).arrayBuffer()).equals(zip)) {
+      throw new Error('Supabase Storage did not return the original check file.');
+    }
+  } finally {
+    const objectPath = `${namespace}/scripts/${key}`;
+    const { error } = await storage.remove([objectPath]);
+    if (error) throw new Error(`Supabase Storage could not remove the check file at ${objectPath}.`);
+  }
+}
+
+module.exports = { storeFile, hasFile, findFile, sendFile, uploadLimit, proofLimit, checkSupabaseStorage };

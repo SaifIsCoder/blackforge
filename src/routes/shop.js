@@ -161,7 +161,9 @@ router.post('/orders/:ref/stripe-checkout', A.requireAuth, U.asyncRoute(async (r
   const config = Stripe.testConfig();
   if (!config) return res.status(503).json({ error: 'Stripe Test is awaiting merchant configuration.' });
   try {
-    const checkout = await Stripe.openCheckout(config, order);
+    const checkout = req.body?.confirmOnly === true
+      ? await Stripe.confirmCheckout(config, order)
+      : await Stripe.openCheckout(config, order);
     const current = await get('SELECT * FROM orders WHERE id = ?', order.id);
     res.json(current.status === 'awaiting_payment' ? checkout : { order: await orderPayload(current) });
   } catch (error) {

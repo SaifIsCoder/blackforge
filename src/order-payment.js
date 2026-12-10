@@ -28,8 +28,7 @@ async function fulfillOrder(order, { adminId = null, adminNote = '', transaction
       await run(
         `INSERT INTO entitlements(user_id, script_id, order_id, source, granted_by, locked)
          VALUES(?,?,?,'purchase',?,0)
-         ON CONFLICT(user_id, script_id) DO UPDATE SET locked = 0, order_id = excluded.order_id
-         WHERE excluded.granted_by IS NOT NULL`,
+         ON CONFLICT(user_id, script_id) DO UPDATE SET locked = 0, order_id = excluded.order_id`,
         order.user_id, item.script_id, order.id, adminId
       );
     }

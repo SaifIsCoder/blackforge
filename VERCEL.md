@@ -2,10 +2,12 @@
 
 This deployment uses Supabase PostgreSQL for accounts, sessions, products, orders, and download
 permissions. A private Supabase Storage bucket holds uploaded scripts and receipts. Stripe Test
-handles checkout in USD. A verified Stripe webhook unlocks the buyer's downloads.
+handles checkout in USD. A verified Stripe webhook unlocks the buyer's downloads. On return from
+Checkout, Blackforge can also confirm the stored session directly with Stripe and unlock a paid order
+while webhook delivery is pending.
 
-Use a fresh Supabase project for this test storefront. Existing SQLite and Turso data stay in their
-original databases. Add sandbox products and files through the deployed dashboard.
+Use a fresh Supabase project for this test storefront. Existing SQLite data stays in its original
+database. Add sandbox products and files through the deployed dashboard.
 
 ## 1. Push the code to GitHub
 
@@ -19,6 +21,8 @@ changes. The repository ignores the private environment files, local databases, 
 2. Open **Connect → Session pooler** and copy the PostgreSQL URI on port **5432**. Replace
    `[YOUR-PASSWORD]` with your database password, URL-encoded if it contains special characters.
    Blackforge uses the session pooler so each connection keeps its private schema search path.
+   The PostgreSQL client bundles [Supabase's root certificate](https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt)
+   and verifies the pooler's certificate and hostname.
 3. Under **Storage**, create a bucket named `blackforge-private`. Leave **Public bucket** off.
 4. Copy the **Project URL** and the **secret key** from **Settings → API Keys**. A legacy
    `service_role` key also works. Keep that key on the server.
@@ -29,6 +33,9 @@ fill in the values:
 | Variable | Value |
 | --- | --- |
 | `SUPABASE_DB_URL` | The Session pooler URI with your database password |
+| `SUPABASE_URL` | The Project URL from the same Supabase project |
+| `SUPABASE_SECRET_KEY` | The Supabase server secret key |
+| `SUPABASE_STORAGE_BUCKET` | `blackforge-private`, or the name you chose |
 | `PRIMARY_ADMIN_USER` | Your chosen admin username, 3–16 letters, numbers, or underscores |
 | `PRIMARY_ADMIN_EMAIL` | Your admin email |
 | `PRIMARY_ADMIN_PASS` | Your chosen unique password, at least 16 characters |
@@ -37,11 +44,16 @@ From the repository root on your computer, run:
 
 ```bash
 npm ci
+node --env-file=.env.supabase tools/check-supabase.js
 node --env-file=.env.supabase tools/setup-admin.js
 ```
 
-The command initializes the private `blackforge` database schema and prints
-`Primary admin created.` on the first run. The admin variables are only needed for this command.
+The check initializes the Blackforge schema, verifies a database transaction, then uploads,
+downloads, and removes a small ZIP in your private Supabase bucket. Both checks run locally and
+use only the Supabase settings.
+
+The admin setup command prints `Primary admin created.` on the first run. The admin variables are
+only needed for this command.
 Keep them out of Vercel. Run the demo seed only against local SQLite.
 
 ## 3. Import the project into Vercel
@@ -89,9 +101,13 @@ Copy the destination's signing secret and add the last two Vercel variables:
 | Variable | Value |
 | --- | --- |
 | `STRIPE_WEBHOOK_SECRET` | The test webhook signing secret beginning with `whsec_` |
-| `STRIPE_RETURN_ORIGIN` | Your Vercel HTTPS origin, without a path |
+| `STRIPE_RETURN_ORIGIN` | The public HTTPS origin buyers use to sign in and open the cart, without a path |
 
 Redeploy from **Deployments → latest deployment → Redeploy**.
+
+On the deployed domain, `/api/config` should return HTTP `200`. An unsigned `POST` with a JSON body
+to the webhook endpoint should return `400` once Stripe Test and its signing secret are configured.
+Use Stripe's delivery log to verify signed events during a test purchase.
 
 ## 5. Verify successful and declined payments
 
@@ -113,5 +129,5 @@ credentials separate from a real storefront.
 
 ## Other supported storage
 
-Existing Turso and private Vercel Blob deployments can continue using `TURSO_DATABASE_URL`,
-`TURSO_AUTH_TOKEN`, and `BLOB_READ_WRITE_TOKEN`. Supabase settings take precedence when configured.
+Existing private Vercel Blob deployments can continue using `BLOB_READ_WRITE_TOKEN`. Supabase
+settings take precedence when configured.

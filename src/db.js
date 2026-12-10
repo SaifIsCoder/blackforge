@@ -4,7 +4,6 @@ const fs = require('fs');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { pathToFileURL } = require('node:url');
 const { createClient } = require('@libsql/client');
-const { createClient: createHttpClient } = require('@libsql/client/http');
 const { createPostgres } = require('./postgres');
 
 const SAFEPAY_SANDBOX = process.env.SAFEPAY_SANDBOX === '1';
@@ -13,17 +12,15 @@ if (SAFEPAY_SANDBOX && STRIPE_TEST_MODE) throw new Error('Enable one payment san
 const sandboxDirectory = STRIPE_TEST_MODE ? 'stripe-test' : SAFEPAY_SANDBOX ? 'safepay-sandbox' : '';
 const DATA_DIR = path.join(__dirname, '..', 'data', sandboxDirectory);
 const STORAGE_DIR = sandboxDirectory ? DATA_DIR : path.join(__dirname, '..', 'storage');
-const databaseUrl = process.env.TURSO_DATABASE_URL;
-const databaseToken = process.env.TURSO_AUTH_TOKEN;
 const postgresUrl = process.env.SUPABASE_DB_URL;
-const remoteDatabase = Boolean(postgresUrl || databaseUrl);
-if (process.env.VERCEL && !postgresUrl && (!databaseUrl || !databaseToken || !/^(libsql|https):\/\//.test(databaseUrl))) {
-  throw new Error('Vercel requires SUPABASE_DB_URL or the Turso database credentials.');
+const remoteDatabase = Boolean(postgresUrl);
+if (process.env.VERCEL && !postgresUrl) {
+  throw new Error('Vercel requires SUPABASE_DB_URL.');
 }
 if (!remoteDatabase) fs.mkdirSync(DATA_DIR, { recursive: true });
-const db = postgresUrl ? createPostgres(postgresUrl)
-  : databaseUrl ? createHttpClient({ url: databaseUrl, authToken: databaseToken })
-    : createClient({ url: pathToFileURL(path.join(DATA_DIR, 'blockforge.db')).href });
+const db = postgresUrl
+  ? createPostgres(postgresUrl)
+  : createClient({ url: pathToFileURL(path.join(DATA_DIR, 'blockforge.db')).href });
 const transactions = new AsyncLocalStorage();
 
 const schema = `

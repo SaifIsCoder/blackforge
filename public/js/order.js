@@ -27,12 +27,27 @@ document.addEventListener('bf:ready', async () => {
       return;
     }
 
-    const o = data.order;
+    let o = data.order;
     const method = data.method;
     const providerId = o.hosted_provider;
     const provider = { stripe: 'Stripe', safepay: 'Safepay' }[providerId];
+    let returnedPaymentPending = returnedFromCheckout;
+    if (providerId === 'stripe' && returnedFromCheckout && o.status === 'awaiting_payment') {
+      try {
+        const result = await api(`/api/orders/${encodeURIComponent(ref)}/stripe-checkout`, {
+          method: 'POST', body: { confirmOnly: true },
+        });
+        if (result.order) o = result.order;
+        else if (!result.pending) {
+          returnedPaymentPending = false;
+          o = (await api('/api/orders/' + encodeURIComponent(ref))).order;
+        }
+      } catch {
+        // Keep polling the saved order if Stripe is temporarily unavailable.
+      }
+    }
     const retryPayment = ['expired', 'failed'].includes(o.payment_attempt);
-    const waitingForPayment = !retryPayment && (returnedFromCheckout || o.payment_attempt === 'pending');
+    const waitingForPayment = !retryPayment && (returnedPaymentPending || o.payment_attempt === 'pending');
     const st = STATUS[o.status] || STATUS.awaiting_payment;
     const hours = o.window_hours || 24;
     const proofLimit = State.config?.proof_limit_mb || 4;
