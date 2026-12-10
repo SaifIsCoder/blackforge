@@ -26,8 +26,8 @@ Or double-click `start.bat` (Windows) / run `./start.sh` (macOS, Linux), which d
 | Shop | http://localhost:3000 |
 | Admin dashboard | http://localhost:3000/vault-7f3a91 |
 
-Node 22.5+ required. For Vercel, follow the [deployment guide](VERCEL.md) to connect persistent
-storage, create your admin and configure the Safepay Sandbox webhook.
+Node 22.5+ required. The [Vercel deployment guide](VERCEL.md) covers Supabase, admin setup, and
+the Stripe test webhook.
 
 ### Demo accounts
 
@@ -43,6 +43,21 @@ Any seeded customer works with `demo1234` — `EnderQueenX`, `RedstoneRae`, `Dia
 npm run reset   # wipe and re-seed for a clean demo
 npm run smoke   # 40 end-to-end checks against a running server
 ```
+
+### Stripe Test checkout
+
+Set `STRIPE_TEST_MODE=1`, `STRIPE_SECRET_KEY` to a Stripe test secret key, and
+`STRIPE_RETURN_ORIGIN` to the storefront origin. Leave `SAFEPAY_SANDBOX` off.
+For a local test on port 3000, use `http://localhost:3000` and forward Stripe events with the
+[Stripe CLI](https://docs.stripe.com/stripe-cli):
+
+```bash
+stripe listen --events checkout.session.completed,checkout.session.async_payment_succeeded,checkout.session.async_payment_failed,checkout.session.expired --forward-to localhost:3000/api/payments/stripe/webhook
+```
+
+Set `STRIPE_WEBHOOK_SECRET` to the signing secret printed by the CLI, then start the app. To
+create demo accounts and products in local Stripe mode, run `npm run seed` with
+`STRIPE_TEST_MODE=1`. Stripe's local test data is stored under `data/stripe-test/`.
 
 ### Safepay Sandbox checkout
 

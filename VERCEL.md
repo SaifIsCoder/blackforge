@@ -1,122 +1,117 @@
-# Deploy Blackforge to Vercel
+# Deploy Blackforge to Vercel with Supabase and Stripe Test
 
-This deployment runs the Express app on Vercel. Turso stores accounts, sessions, products, orders
-and download permissions. A **private** Vercel Blob store holds scripts and receipts. The app checks
-the customer's permission before streaming a script.
+This deployment uses Supabase PostgreSQL for accounts, sessions, products, orders, and download
+permissions. A private Supabase Storage bucket holds uploaded scripts and receipts. Stripe Test
+handles checkout in USD. A verified Stripe webhook unlocks the buyer's downloads.
 
-The steps below use **Safepay Sandbox** and PKR. Use a fresh Turso database for this test storefront.
-Your local SQLite data stays on your computer. Add products and files through the deployed dashboard.
+Use a fresh Supabase project for this test storefront. Existing SQLite and Turso data stay in their
+original databases. Add sandbox products and files through the deployed dashboard.
 
 ## 1. Push the code to GitHub
 
-Use Node.js 22.5 or later for local commands. From the Blackforge repository, review the changes,
-commit them, and push the branch you want to deploy:
+Use Node.js 22.5 or later. Push the branch you want to deploy after reviewing and committing the
+changes. The repository ignores the private environment files, local databases, and uploaded files.
 
-```bash
-git status --short
-git add -A
-git commit -m "Prepare Blackforge for Vercel"
-git push -u origin HEAD
-```
+## 2. Create your Supabase project and admin
 
-The repository ignores `.env`, local databases, and uploaded files. Keep your merchant and database
-credentials out of Git.
+1. Create a project on the [Supabase Free plan](https://supabase.com/pricing). Save the project
+   database password privately.
+2. Open **Connect → Session pooler** and copy the PostgreSQL URI on port **5432**. Replace
+   `[YOUR-PASSWORD]` with your database password, URL-encoded if it contains special characters.
+   Blackforge uses the session pooler so each connection keeps its private schema search path.
+3. Under **Storage**, create a bucket named `blackforge-private`. Leave **Public bucket** off.
+4. Copy the **Project URL** and the **secret key** from **Settings → API Keys**. A legacy
+   `service_role` key also works. Keep that key on the server.
 
-## 2. Create the database and first admin
-
-Create a database in [Turso](https://app.turso.tech/). Copy its database URL and create a database
-auth token with read and write access. With the Turso CLI, the commands are:
-
-```bash
-turso db create blackforge-sandbox
-turso db show blackforge-sandbox --url
-turso db tokens create blackforge-sandbox
-```
-
-In your local checkout, copy the [Turso template](.env.turso.example) to a private `.env.turso` file
-if you don't already have one:
-
-```bash
-cp .env.turso.example .env.turso
-```
-
-Fill in the Turso URL and token. Pick a unique admin username, email and password of at least
-16 characters. Git ignores `.env.turso`.
-
-Run these commands from the repository root on your computer:
-
-```bash
-npm ci
-node --env-file=.env.turso tools/setup-admin.js
-```
-
-The command creates the schema and a single primary admin, and can be run again without changing
-an existing primary admin. The admin credentials are used only by this command. The deployment
-uses the password hash stored in Turso, so leave these three `PRIMARY_ADMIN_*` variables out of Vercel.
-Use `npm run seed` only with a local database for the demo.
-
-## 3. Create the Vercel project and connect storage
-
-1. In the [Vercel dashboard](https://vercel.com/dashboard), select **Add New → Project** and import
-   the GitHub repository. Select the branch you pushed as the production branch if it differs from
-   the project's default.
-2. Use the repository root and the **Other** framework preset. Keep the build command and output
-   directory unset. Vercel reads `vercel.json` and uses the function in `api/index.js`. Use Node.js 22.x
-   or 24.x.
-3. Add the values below in **Environment Variables** during import or under **Settings →
-   Environment Variables** after the project is created. Target the **Production** environment
-   of this test project. Use a private custom admin path.
-
-   | Variable | Value |
-   | --- | --- |
-   | `TURSO_DATABASE_URL` | The Turso database URL from step 2 |
-   | `TURSO_AUTH_TOKEN` | Its read/write database token |
-   | `ADMIN_PANEL_PATH` | A custom path such as `/vault-` followed by a long random string |
-   | `SAFEPAY_SANDBOX` | `1` |
-   | `SAFEPAY_API_KEY` | Your Safepay Sandbox API key |
-   | `SAFEPAY_MERCHANT_SECRET` | Your Safepay Sandbox merchant secret |
-
-4. If needed, finish the import first to create the project. The app needs Blob to serve requests.
-   Open **Storage**, create a **private** Blob store, and connect it to this project in the same
-   environment. Verify that Vercel added `BLOB_READ_WRITE_TOKEN` to the project.
-5. After adding the variables, go to **Deployments** and select **Redeploy** from the latest
-   deployment's menu. Copy the stable public HTTPS domain from
-   **Settings → Domains**. Safepay must be able to reach that domain without a Vercel sign-in.
-   Use the stable domain for return URLs and webhooks rather than a URL that changes per deployment.
-
-## 4. Register the Safepay webhook
-
-In the [Safepay Sandbox dashboard](https://sandbox.api.getsafepay.com/dashboard/home), open
-**Developers → Webhooks** and select **Create endpoint**. If your actual Vercel domain is
-`https://example.vercel.app`, enter:
-
-```text
-https://example.vercel.app/api/payments/safepay/webhook
-```
-
-Enable payment completion notifications for that endpoint if the dashboard asks you to select events.
-Copy the endpoint's signing secret. Add these last two Vercel environment variables, then redeploy:
+In your local checkout, copy [the setup template](.env.supabase.example) to `.env.supabase` and
+fill in the values:
 
 | Variable | Value |
 | --- | --- |
-| `SAFEPAY_RETURN_ORIGIN` | The storefront origin, e.g. `https://example.vercel.app`, without a path |
-| `SAFEPAY_WEBHOOK_SECRET` | The Safepay endpoint's signing secret |
+| `SUPABASE_DB_URL` | The Session pooler URI with your database password |
+| `PRIMARY_ADMIN_USER` | Your chosen admin username, 3–16 letters, numbers, or underscores |
+| `PRIMARY_ADMIN_EMAIL` | Your admin email |
+| `PRIMARY_ADMIN_PASS` | Your chosen unique password, at least 16 characters |
 
-## 5. Verify a purchase
+From the repository root on your computer, run:
 
-1. Visit your storefront and open the full admin URL using your `ADMIN_PANEL_PATH`. Sign in with
-   the primary admin created in step 2.
-2. In **Scripts**, create a product with a positive PKR price and upload a test ZIP. The deployed
-   upload limit is **3 MB** per script or receipt through the dashboard because Vercel limits
-   request size. Existing local upload limits are 25 MB for scripts and 4 MB for receipts.
-3. Open a private browser window, create a customer account, and add the test product to the cart.
-   Choose **Continue to Safepay**, then **Pay with Safepay**. Use a sandbox test card from Safepay.
-4. After payment, check that the order reads **Paid and unlocked** and that **Download** returns the
-   uploaded ZIP. Confirm the product also appears in the customer's Library. No admin action is needed.
-5. If the order still awaits payment, check the webhook delivery history on Safepay and the Vercel
-   function logs. A 403 means the signature was rejected. Vercel authentication on the webhook
-   URL can also prevent delivery. Check that the webhook secret is from this sandbox endpoint,
-   that you redeployed after updating the variables, and that the URL is the public domain.
+```bash
+npm ci
+node --env-file=.env.supabase tools/setup-admin.js
+```
 
-Safepay Sandbox uses test payments. Keep this storefront and its test orders separate from a live
-merchant launch.
+The command initializes the private `blackforge` database schema and prints
+`Primary admin created.` on the first run. The admin variables are only needed for this command.
+Keep them out of Vercel. Run the demo seed only against local SQLite.
+
+## 3. Import the project into Vercel
+
+1. Open the [Vercel dashboard](https://vercel.com/dashboard), then select **Add New → Project**.
+   Import the GitHub repository and select the branch containing these changes. Use the repository
+   root and the **Other** framework preset. Leave the build command and output directory unset.
+   Vercel uses the Node function configured in `vercel.json`.
+2. Add the variables below in **Settings → Environment Variables** for the test project's deployment.
+   Set the Stripe key from Stripe's test mode or a Stripe Sandbox.
+
+| Variable | Value |
+| --- | --- |
+| `SUPABASE_DB_URL` | The Session pooler URI from step 2 |
+| `SUPABASE_URL` | The Supabase project URL, e.g. `https://your-project.supabase.co` |
+| `SUPABASE_SECRET_KEY` | The Supabase server secret key |
+| `SUPABASE_STORAGE_BUCKET` | `blackforge-private`, or the name you chose |
+| `ADMIN_PANEL_PATH` | `/vault-` followed by your own long random string |
+| `STRIPE_TEST_MODE` | `1` |
+| `STRIPE_SECRET_KEY` | Your Stripe secret key beginning with `sk_test_` |
+| `SAFEPAY_SANDBOX` | `0` if this variable is set in your project |
+
+3. Deploy and copy your stable public HTTPS domain from **Settings → Domains**. Stripe needs to
+   deliver webhooks to this domain without a Vercel sign-in. Test checkout becomes available after
+   adding the remaining Stripe settings in the next step.
+
+## 4. Register the Stripe test webhook
+
+In the [Stripe test dashboard](https://dashboard.stripe.com/test/webhooks), create a webhook
+destination. If your Vercel domain is `https://example.vercel.app`, the endpoint is:
+
+```text
+https://example.vercel.app/api/payments/stripe/webhook
+```
+
+Subscribe to these Checkout Session events:
+
+- `checkout.session.completed`
+- `checkout.session.async_payment_succeeded`
+- `checkout.session.async_payment_failed`
+- `checkout.session.expired`
+
+Copy the destination's signing secret and add the last two Vercel variables:
+
+| Variable | Value |
+| --- | --- |
+| `STRIPE_WEBHOOK_SECRET` | The test webhook signing secret beginning with `whsec_` |
+| `STRIPE_RETURN_ORIGIN` | Your Vercel HTTPS origin, without a path |
+
+Redeploy from **Deployments → latest deployment → Redeploy**.
+
+## 5. Verify successful and declined payments
+
+1. Open your admin dashboard at your deployed domain plus `ADMIN_PANEL_PATH`. Create a test
+   product priced at $0.50 or higher and upload a ZIP. Vercel dashboard uploads support up to 3 MB
+   per file.
+2. In a private browser window, create a customer account and add the product to the cart.
+   Choose **Continue to Stripe**, then **Pay with Stripe**.
+3. Use Stripe's test card `4242 4242 4242 4242` with a future expiration and any three-digit CVC.
+   After payment, check for **Paid and unlocked** and download the ZIP from the order or Library.
+4. For a separate order, try Stripe's decline card `4000 0000 0000 0002`. The order should stay
+   unpaid and the download locked.
+5. If a successful payment stays pending, inspect the Stripe event delivery and Vercel function
+   logs. Verify the exact endpoint and signing secret. Use a new purchase created through
+   Blackforge for an end-to-end test so the Stripe session matches a stored order.
+
+The current Stripe integration runs in test mode. Keep the Supabase project, products, and
+credentials separate from a real storefront.
+
+## Other supported storage
+
+Existing Turso and private Vercel Blob deployments can continue using `TURSO_DATABASE_URL`,
+`TURSO_AUTH_TOKEN`, and `BLOB_READ_WRITE_TOKEN`. Supabase settings take precedence when configured.

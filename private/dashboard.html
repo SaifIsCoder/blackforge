@@ -290,7 +290,7 @@
           (o.admin_note ? '<div class="mono muted">Admin note: ' + esc(o.admin_note) + '</div>' : '') +
           '<div class="row tight" style="margin-top:11px">' +
           (o.proof_file ? '<a class="btn sm lapis" href="' + BASE + '/api/orders/' + encodeURIComponent(o.ref) + '/proof" target="_blank">View receipt</a>' : '') +
-          (!o.safepay && o.status !== 'paid' ? '<button class="btn emerald sm" data-verify="' + esc(o.ref) + '">Verify &amp; unlock</button>' : '') +
+          (!o.hosted_provider && o.status !== 'paid' ? '<button class="btn emerald sm" data-verify="' + esc(o.ref) + '">Verify &amp; unlock</button>' : '') +
           (o.status === 'awaiting_verification' ? '<button class="btn red sm" data-reject="' + esc(o.ref) + '">Reject</button>' : '') +
           '</div></div>';
       }).join('') : '<div class="panel empty"><h3>No orders with that status</h3></div>');

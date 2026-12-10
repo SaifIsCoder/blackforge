@@ -35,11 +35,11 @@ async function getTransport() {
 }
 
 async function queue(channel, target, subject, body) {
-  const r = await run(
-    'INSERT INTO outbox(channel, target, subject, body, status) VALUES(?,?,?,?,?)',
+  const { id } = await get(
+    'INSERT INTO outbox(channel, target, subject, body, status) VALUES(?,?,?,?,?) RETURNING id',
     channel, String(target || ''), subject || '', body || '', 'queued'
   );
-  return Number(r.lastInsertRowid);
+  return id;
 }
 async function mark(id, status, error) {
   await run("UPDATE outbox SET status = ?, error = ?, sent_at = datetime('now') WHERE id = ?",

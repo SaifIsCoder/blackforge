@@ -28,6 +28,7 @@ if (process.env.VERCEL && (!/^\/[a-z0-9-]+$/i.test(ADMIN_BASE) || ADMIN_BASE ===
 
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
+app.use('/api/payments/stripe/webhook', express.raw({ type: 'application/json', limit: '256kb' }));
 app.use(express.json({ limit: process.env.VERCEL ? '4.25mb' : '36mb' }));
 app.use(express.urlencoded({ extended: false, limit: '2mb' }));
 

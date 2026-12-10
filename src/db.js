@@ -5,20 +5,25 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const { pathToFileURL } = require('node:url');
 const { createClient } = require('@libsql/client');
 const { createClient: createHttpClient } = require('@libsql/client/http');
+const { createPostgres } = require('./postgres');
 
 const SAFEPAY_SANDBOX = process.env.SAFEPAY_SANDBOX === '1';
-const DATA_DIR = path.join(__dirname, '..', 'data', SAFEPAY_SANDBOX ? 'safepay-sandbox' : '');
-const STORAGE_DIR = SAFEPAY_SANDBOX ? DATA_DIR : path.join(__dirname, '..', 'storage');
+const STRIPE_TEST_MODE = process.env.STRIPE_TEST_MODE === '1';
+if (SAFEPAY_SANDBOX && STRIPE_TEST_MODE) throw new Error('Enable one payment sandbox at a time.');
+const sandboxDirectory = STRIPE_TEST_MODE ? 'stripe-test' : SAFEPAY_SANDBOX ? 'safepay-sandbox' : '';
+const DATA_DIR = path.join(__dirname, '..', 'data', sandboxDirectory);
+const STORAGE_DIR = sandboxDirectory ? DATA_DIR : path.join(__dirname, '..', 'storage');
 const databaseUrl = process.env.TURSO_DATABASE_URL;
 const databaseToken = process.env.TURSO_AUTH_TOKEN;
-const remoteDatabase = Boolean(databaseUrl);
-if (process.env.VERCEL && (!databaseUrl || !databaseToken || !/^(libsql|https):\/\//.test(databaseUrl))) {
-  throw new Error('Vercel requires TURSO_DATABASE_URL and TURSO_AUTH_TOKEN.');
+const postgresUrl = process.env.SUPABASE_DB_URL;
+const remoteDatabase = Boolean(postgresUrl || databaseUrl);
+if (process.env.VERCEL && !postgresUrl && (!databaseUrl || !databaseToken || !/^(libsql|https):\/\//.test(databaseUrl))) {
+  throw new Error('Vercel requires SUPABASE_DB_URL or the Turso database credentials.');
 }
 if (!remoteDatabase) fs.mkdirSync(DATA_DIR, { recursive: true });
-const db = remoteDatabase
-  ? createHttpClient({ url: databaseUrl, authToken: databaseToken })
-  : createClient({ url: pathToFileURL(path.join(DATA_DIR, 'blockforge.db')).href });
+const db = postgresUrl ? createPostgres(postgresUrl)
+  : databaseUrl ? createHttpClient({ url: databaseUrl, authToken: databaseToken })
+    : createClient({ url: pathToFileURL(path.join(DATA_DIR, 'blockforge.db')).href });
 const transactions = new AsyncLocalStorage();
 
 const schema = `
@@ -47,7 +52,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS rate_limits (
   key        TEXT PRIMARY KEY,
   attempts   INTEGER NOT NULL,
-  expires_at INTEGER NOT NULL
+  expires_at BIGINT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS scripts (
@@ -119,6 +124,15 @@ CREATE TABLE IF NOT EXISTS order_items (
 CREATE TABLE IF NOT EXISTS safepay_payments (
   order_id INTEGER PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
   tracker  TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS stripe_checkout_attempts (
+  order_id   INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  attempt    INTEGER NOT NULL,
+  session_id TEXT UNIQUE,
+  state      TEXT NOT NULL DEFAULT 'creating',
+  expires_at BIGINT NOT NULL,
+  PRIMARY KEY (order_id, attempt)
 );
 
 CREATE TABLE IF NOT EXISTS entitlements (
@@ -265,7 +279,7 @@ async function run(sql, ...args) {
   const { rowsAffected, lastInsertRowid } = await execute(sql, args);
   return { changes: rowsAffected, lastInsertRowid };
 }
-async function tx(fn) {
+async function commitTransaction(fn) {
   await initialize();
   const transaction = await db.transaction('write');
   try {
@@ -281,6 +295,16 @@ async function tx(fn) {
     throw error;
   } finally {
     transaction.close();
+  }
+}
+
+async function tx(fn) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await commitTransaction(fn);
+    } catch (error) {
+      if (!postgresUrl || attempt >= 2 || !['40001', '40P01'].includes(error.code)) throw error;
+    }
   }
 }
 
@@ -343,4 +367,4 @@ async function audit(actor, action, target, meta) {
   );
 }
 
-module.exports = { db, all, get, run, tx, setting, setSetting, allSettings, paymentMethods, audit, remoteDatabase, STORAGE_DIR, SAFEPAY_SANDBOX };
+module.exports = { db, all, get, run, tx, setting, setSetting, allSettings, paymentMethods, audit, remoteDatabase, STORAGE_DIR, SAFEPAY_SANDBOX, STRIPE_TEST_MODE };

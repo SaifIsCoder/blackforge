@@ -1,9 +1,10 @@
 'use strict';
 const express = require('express');
-const { all, get, run, tx, setting, paymentMethods, audit, SAFEPAY_SANDBOX } = require('../db');
-const { storeFile, findFile, sendFile, proofLimit } = require('../files');
-const { SAFEPAY_METHOD, checkoutMethods, isSafepayOrder, fulfillOrder } = require('../order-payment');
+const { all, get, run, tx, setting, paymentMethods, audit, SAFEPAY_SANDBOX, STRIPE_TEST_MODE } = require('../db');
+const { storeFile, hasFile, findFile, sendFile, proofLimit } = require('../files');
+const { SAFEPAY_METHOD, STRIPE_METHOD, checkoutMethods, hostedMethod, fulfillOrder } = require('../order-payment');
 const Safepay = require('../safepay');
+const Stripe = require('../stripe');
 const A = require('../auth');
 const U = require('../util');
 const N = require('../notify');
@@ -36,7 +37,7 @@ router.post('/cart', A.requireAuth, U.asyncRoute(async (req, res) => {
   if (await U.ownsScript(req.user.id, s.id)) {
     return res.status(400).json({ error: 'You already own this script - find it in your Library.' });
   }
-  await run('INSERT OR IGNORE INTO cart_items(user_id, script_id) VALUES(?,?)', req.user.id, s.id);
+  await run('INSERT INTO cart_items(user_id, script_id) VALUES(?,?) ON CONFLICT DO NOTHING', req.user.id, s.id);
   res.json(await cartPayload(req.user.id));
 }));
 
@@ -53,17 +54,27 @@ router.delete('/cart', A.requireAuth, U.asyncRoute(async (req, res) => {
 /* ---------- checkout: cart -> order with a payment reference ---------- */
 router.post('/checkout', A.requireAuth, U.asyncRoute(async (req, res) => {
   const methodId = U.clean(req.body.method, 40);
-  if (methodId === SAFEPAY_METHOD.id && !SAFEPAY_SANDBOX) {
-    return res.status(400).json({ error: 'Safepay checkout is disabled.' });
-  }
   const methods = await checkoutMethods();
   const method = methods.find((m) => m.id === methodId) || methods[0];
   if (!method) return res.status(400).json({ error: 'No payment method is configured yet.' });
+  if ([STRIPE_METHOD.id, SAFEPAY_METHOD.id].includes(methodId) && method.id !== methodId) {
+    return res.status(400).json({ error: 'This payment method is disabled.' });
+  }
 
   await U.expireSales();
   const items = await cartRows(req.user.id);
   if (!items.length) return res.status(400).json({ error: 'Your cart is empty.' });
   const total = items.reduce((sum, item) => sum + U.effectivePrice(item), 0);
+  if (STRIPE_TEST_MODE) {
+    if (!Stripe.testConfig()) return res.status(503).json({ error: 'Stripe Test is awaiting merchant configuration.' });
+    if (!Number.isSafeInteger(total) || total < Stripe.minimumTotal || total > Stripe.maximumTotal || items.length > 100) {
+      return res.status(400).json({ error: 'Stripe requires a total from $0.50 to $999,999.99 and at most 100 items.' });
+    }
+    const available = await Promise.all(items.map((item) => hasFile('scripts', item.file_name || `${item.slug}.zip`)));
+    if (available.includes(false)) {
+      return res.status(409).json({ error: 'A file in your cart is unavailable. Remove the item or contact support.' });
+    }
+  }
 
   const ref = U.makeRef('BF');
   let tracker;
@@ -85,18 +96,18 @@ router.post('/checkout', A.requireAuth, U.asyncRoute(async (req, res) => {
     if (current.length !== items.length || current.some((item) => prices.get(item.id) !== U.effectivePrice(item))) {
       return null;
     }
-    const r = await run(
-      'INSERT INTO orders(ref, user_id, status, total_cents, method) VALUES(?,?,?,?,?)',
+    const saved = await get(
+      'INSERT INTO orders(ref, user_id, status, total_cents, method) VALUES(?,?,?,?,?) RETURNING *',
       ref, req.user.id, 'awaiting_payment', total, method.label
     );
-    const id = Number(r.lastInsertRowid);
+    const id = saved.id;
     for (const s of current) {
       await run('INSERT INTO order_items(order_id, script_id, title, price_cents) VALUES(?,?,?,?)',
         id, s.id, s.title, U.effectivePrice(s));
     }
     if (tracker) await run('INSERT INTO safepay_payments(order_id, tracker) VALUES(?,?)', id, tracker);
     await run('DELETE FROM cart_items WHERE user_id = ?', req.user.id);
-    return await get('SELECT * FROM orders WHERE id = ?', id);
+    return saved;
   });
 
   if (!order) return res.status(409).json({ error: 'Your cart or prices changed. Refresh the cart and try again.' });
@@ -112,7 +123,7 @@ async function orderPayload(o) {
   );
   return {
     ref: o.ref, status: o.status, total_cents: o.total_cents, method: o.method,
-    txn_ref: o.txn_ref, note: o.note, admin_note: o.admin_note, safepay: isSafepayOrder(o),
+    txn_ref: o.txn_ref, note: o.note, admin_note: o.admin_note, hosted_provider: hostedMethod(o)?.id || null,
     created_at: o.created_at, claimed_at: o.claimed_at, verified_at: o.verified_at,
     has_proof: !!o.proof_file, items,
     window_hours: Number(await setting('payment_window_hours')) || 24,
@@ -128,10 +139,50 @@ router.get('/orders', A.requireAuth, U.asyncRoute(async (req, res) => {
 router.get('/orders/:ref', A.requireAuth, U.asyncRoute(async (req, res) => {
   const o = await get('SELECT * FROM orders WHERE ref = ? AND user_id = ?', req.params.ref, req.user.id);
   if (!o) return res.status(404).json({ error: 'Order not found.' });
-  if (isSafepayOrder(o)) return res.json({ order: await orderPayload(o), method: SAFEPAY_METHOD });
+  const provider = hostedMethod(o);
+  if (provider) {
+    const order = await orderPayload(o);
+    if (provider === STRIPE_METHOD && o.status === 'awaiting_payment') {
+      order.payment_attempt = (await Stripe.latestAttempt(o.id))?.state || null;
+    }
+    return res.json({ order, method: provider });
+  }
   const methods = await paymentMethods();
   const method = methods.find((m) => m.label === o.method) || methods[0] || null;
   res.json({ order: await orderPayload(o), method, methods });
+}));
+
+router.post('/orders/:ref/stripe-checkout', A.requireAuth, U.asyncRoute(async (req, res) => {
+  if (!STRIPE_TEST_MODE) return res.sendStatus(404);
+  const order = await get('SELECT * FROM orders WHERE ref = ? AND user_id = ?', req.params.ref, req.user.id);
+  if (!order || hostedMethod(order) !== STRIPE_METHOD) return res.sendStatus(404);
+  res.set('Cache-Control', 'no-store');
+  if (order.status !== 'awaiting_payment') return res.json({ order: await orderPayload(order) });
+  const config = Stripe.testConfig();
+  if (!config) return res.status(503).json({ error: 'Stripe Test is awaiting merchant configuration.' });
+  try {
+    const checkout = await Stripe.openCheckout(config, order);
+    const current = await get('SELECT * FROM orders WHERE id = ?', order.id);
+    res.json(current.status === 'awaiting_payment' ? checkout : { order: await orderPayload(current) });
+  } catch (error) {
+    if (['StripeAuthenticationError', 'StripePermissionError'].includes(error.type)) {
+      return res.status(503).json({ error: 'The Stripe Test key is invalid or lacks checkout permissions.' });
+    }
+    if (error.type === 'StripeIdempotencyError' || error.type === 'StripeRateLimitError') {
+      return res.status(503).set('Retry-After', '2').json({ error: 'Stripe is still opening checkout. Try again in a moment.' });
+    }
+    res.status(502).json({ error: 'Stripe could not open checkout. Your order is saved. Try again shortly.' });
+  }
+}));
+
+router.post('/payments/stripe/webhook', U.asyncRoute(async (req, res) => {
+  if (!STRIPE_TEST_MODE) return res.sendStatus(404);
+  const secret = process.env.STRIPE_WEBHOOK_SECRET;
+  if (!secret) return res.sendStatus(503);
+  const event = Stripe.parseEvent(req.body, req.get('stripe-signature'), secret);
+  if (!event) return res.sendStatus(400);
+  await Stripe.applyEvent(event);
+  res.sendStatus(204);
 }));
 
 router.post('/orders/:ref/safepay-checkout', A.requireAuth, U.asyncRoute(async (req, res) => {
@@ -180,7 +231,7 @@ router.post('/payments/safepay/webhook', U.asyncRoute(async (req, res) => {
 router.post('/orders/:ref/claim', A.requireAuth, U.asyncRoute(async (req, res) => {
   const o = await get('SELECT * FROM orders WHERE ref = ? AND user_id = ?', req.params.ref, req.user.id);
   if (!o) return res.status(404).json({ error: 'Order not found.' });
-  if (isSafepayOrder(o)) return res.status(400).json({ error: 'Safepay confirms this payment automatically.' });
+  if (hostedMethod(o)) return res.status(400).json({ error: 'The payment provider confirms this payment automatically.' });
   if (o.status === 'paid') return res.status(400).json({ error: 'This order is already unlocked.' });
   if (o.status === 'awaiting_verification') return res.json({ order: await orderPayload(o) });
 
@@ -242,7 +293,7 @@ router.post('/orders/:ref/claim', A.requireAuth, U.asyncRoute(async (req, res) =
 router.post('/orders/:ref/cancel', A.requireAuth, U.asyncRoute(async (req, res) => {
   const o = await get('SELECT * FROM orders WHERE ref = ? AND user_id = ?', req.params.ref, req.user.id);
   if (!o) return res.status(404).json({ error: 'Order not found.' });
-  if (isSafepayOrder(o)) return res.status(400).json({ error: 'Leave the Safepay checkout to stop payment.' });
+  if (hostedMethod(o)) return res.status(400).json({ error: 'Leave the hosted checkout to stop payment.' });
   if (o.status !== 'awaiting_payment') {
     return res.status(400).json({ error: 'Only unpaid orders can be cancelled.' });
   }

@@ -6,5 +6,6 @@ storage/scripts/
 .env.*
 !.env.example
 !.env.turso.example
+!.env.supabase.example
 .vercel/
 *.log
