@@ -33,22 +33,21 @@ turso db show blackforge-sandbox --url
 turso db tokens create blackforge-sandbox
 ```
 
-In your local checkout, put the values below in a private `.env` file. Preserve any existing entries
-and fill in the blanks. Pick a unique admin username, email and password of at least 16 characters.
+In your local checkout, copy the [Turso template](.env.turso.example) to a private `.env.turso` file
+if you don't already have one:
 
-```dotenv
-TURSO_DATABASE_URL=
-TURSO_AUTH_TOKEN=
-PRIMARY_ADMIN_USER=
-PRIMARY_ADMIN_EMAIL=
-PRIMARY_ADMIN_PASS=
+```bash
+cp .env.turso.example .env.turso
 ```
+
+Fill in the Turso URL and token. Pick a unique admin username, email and password of at least
+16 characters. Git ignores `.env.turso`.
 
 Run these commands from the repository root on your computer:
 
 ```bash
 npm ci
-npm run setup:admin
+node --env-file=.env.turso tools/setup-admin.js
 ```
 
 The command creates the schema and a single primary admin, and can be run again without changing
