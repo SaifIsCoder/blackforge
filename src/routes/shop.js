@@ -167,11 +167,16 @@ router.post('/orders/:ref/stripe-checkout', A.requireAuth, U.asyncRoute(async (r
     const current = await get('SELECT * FROM orders WHERE id = ?', order.id);
     res.json(current.status === 'awaiting_payment' ? checkout : { order: await orderPayload(current) });
   } catch (error) {
-    console.error('[stripe checkout]', {
+    const diagnostic = {
       type: error.type || error.name,
       code: error.code,
+      parameter: error.param,
       status: error.statusCode,
       requestId: error.requestId,
+    };
+    console.error('[stripe checkout]', diagnostic);
+    await audit(null, 'order.stripe_checkout_failed', order.ref, diagnostic).catch(() => {
+      console.error('[stripe checkout] Could not save the failure to the order audit log.');
     });
     if (['StripeAuthenticationError', 'StripePermissionError'].includes(error.type)) {
       return res.status(503).json({ error: 'The Stripe Test key is invalid or lacks checkout permissions.' });
