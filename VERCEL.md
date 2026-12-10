@@ -111,9 +111,9 @@ Use Stripe's delivery log to verify signed events during a test purchase.
 
 ## 5. Verify successful and declined payments
 
-1. Open your admin dashboard at your deployed domain plus `ADMIN_PANEL_PATH`. Create a test
-   product priced at $0.50 or higher and upload a ZIP. Vercel dashboard uploads support up to 3 MB
-   per file.
+1. Open your admin dashboard at your deployed domain plus `ADMIN_PANEL_PATH`. Create a $2.00 test
+   product and upload a ZIP. Stripe's minimum depends on the sandbox account's settlement currency,
+   so $0.50 USD can fall below it after conversion. Vercel dashboard uploads support up to 3 MB per file.
 2. In a private browser window, create a customer account and add the product to the cart.
    Choose **Continue to Stripe**, then **Pay with Stripe**.
 3. Use Stripe's test card `4242 4242 4242 4242` with a future expiration and any three-digit CVC.

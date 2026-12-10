@@ -185,7 +185,7 @@ router.post('/orders/:ref/stripe-checkout', A.requireAuth, U.asyncRoute(async (r
       return res.status(503).set('Retry-After', '2').json({ error: 'Stripe is still opening checkout. Try again in a moment.' });
     }
     if (error.code === 'amount_too_small') {
-      return res.status(422).json({ error: 'This order is below the minimum payment amount for Stripe. Your order is saved.' });
+      return res.status(422).json({ error: 'This order is below the minimum payment amount for Stripe. Start a new order with a higher total.' });
     }
     res.status(502).json({ error: 'Stripe could not open checkout. Your order is saved. Try again shortly.' });
   }

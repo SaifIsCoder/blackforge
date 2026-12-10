@@ -61,9 +61,10 @@ async function createSession(stripe, config, order, attempt) {
   const cancelUrl = orderUrl.href;
   orderUrl.searchParams.set('payment', 'returned');
   // Version the key with the request format. Bound sessions are retrieved by ID.
-  const idempotencyKey = `blackforge-checkout-v2-${order.ref}-${attempt.attempt}`;
+  const idempotencyKey = `blackforge-checkout-v3-${order.ref}-${attempt.attempt}`;
   const session = await stripe.checkout.sessions.create({
     mode: 'payment',
+    allowed_payment_method_types: ['card'],
     client_reference_id: order.ref,
     expires_at: attempt.expires_at,
     success_url: orderUrl.href,
