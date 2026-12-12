@@ -1,6 +1,6 @@
 'use strict';
 const Stripe = require('stripe');
-const { all, get, run, audit } = require('./db');
+const { get, run, tx, audit } = require('./db');
 const { fulfillOrder } = require('./order-payment');
 
 const currency = 'usd';
@@ -39,20 +39,33 @@ function latestAttempt(orderId) {
 }
 
 async function changeState(attempt, state) {
-  await run(
-    "UPDATE stripe_checkout_attempts SET state = ? WHERE order_id = ? AND attempt = ? AND state IN ('creating', 'open', 'pending')",
-    state, attempt.order_id, attempt.attempt
-  );
+  await tx(async () => {
+    await run(
+      "UPDATE stripe_checkout_attempts SET state = ? WHERE order_id = ? AND attempt = ? AND state IN ('creating', 'open', 'pending')",
+      state, attempt.order_id, attempt.attempt
+    );
+    await syncAttempt(attempt.order_id);
+  });
+}
+
+// Only the latest attempt controls the pending order. Late failures cannot undo a payment.
+async function syncAttempt(orderId) {
+  await run(`UPDATE orders SET payment_status = (
+      SELECT CASE state WHEN 'pending' THEN 'processing' WHEN 'expired' THEN 'expired'
+        WHEN 'failed' THEN 'failed' ELSE 'pending' END
+      FROM stripe_checkout_attempts WHERE order_id=? ORDER BY attempt DESC LIMIT 1
+    ) WHERE id=? AND payment_provider='stripe' AND status='awaiting_payment'`, orderId, orderId);
 }
 
 function matchesOrder(session, order) {
-  return session.object === 'checkout.session' && session.livemode === false && session.mode === 'payment'
+  return order.payment_environment === 'test' && order.currency === 'USD' && order.payment_provider === 'stripe'
+    && session.object === 'checkout.session' && session.livemode === false && session.mode === 'payment'
     && session.client_reference_id === order.ref && session.currency === currency
     && session.amount_total === order.total_cents;
 }
 
 async function createSession(stripe, config, order, attempt) {
-  const items = await all('SELECT title, price_cents FROM order_items WHERE order_id = ? ORDER BY id', order.id);
+  const items = await require('./orders').orderLines(order);
   if (!items.length || items.reduce((sum, item) => sum + item.price_cents, 0) !== order.total_cents) {
     throw checkoutError('order_total_mismatch', 'Stripe order items no longer match the checkout total.');
   }
@@ -93,8 +106,9 @@ async function createSession(stripe, config, order, attempt) {
 async function fulfillPaidSession(session, order) {
   if (session.status !== 'complete' || session.payment_status !== 'paid') return;
   if (order.status === 'awaiting_payment') {
-    const reference = typeof session.payment_intent === 'string' ? session.payment_intent : session.id;
-    const items = await fulfillOrder(order, { transactionRef: reference });
+    const reference = session.payment_intent;
+    if (typeof reference !== 'string' || !/^pi_\w+$/.test(reference)) throw checkoutError('missing_intent','Payment reference required.');
+    const items = await fulfillOrder(order, { provider: 'stripe', transactionRef: reference });
     if (items) await audit(null, 'order.stripe_paid', order.ref, { items: items.length });
   }
   await run("UPDATE stripe_checkout_attempts SET state = 'paid' WHERE session_id = ?", session.id);
@@ -105,7 +119,14 @@ async function retrieveCheckout(stripe, order, attempt) {
   if (!matchesOrder(session, order) || session.id !== attempt.session_id) {
     throw checkoutError('session_order_mismatch', 'Stripe returned an unexpected Checkout Session.');
   }
-  await fulfillPaidSession(session, order);
+  await tx(async () => {
+    const current = await get('SELECT * FROM orders WHERE id=?',order.id);
+    if(current.status==='cancelled' || (current.status==='paid' && current.txn_ref!==session.payment_intent)) {
+      throw checkoutError('order_closed','Checkout binding has changed.');
+    }
+    await fulfillPaidSession(session,current);
+    if (session.status==='complete' && session.payment_status==='unpaid') await changeState(attempt,'pending');
+  });
   return session;
 }
 
@@ -133,10 +154,21 @@ async function openCheckout(config, order) {
     attempt = await latestAttempt(order.id);
   }
   if (!attempt || retryableStates.includes(attempt.state)) {
-    await run(
-      'INSERT INTO stripe_checkout_attempts(order_id, attempt, expires_at) VALUES(?,?,?) ON CONFLICT DO NOTHING',
-      order.id, (attempt?.attempt || 0) + 1, now + lifetime
-    );
+    await tx(async () => {
+      const current = await get("SELECT status FROM orders WHERE id=?",order.id);
+      let expires = now + lifetime;
+      if (order.order_type==='custom') {
+        const job=await get('SELECT payment_deadline FROM custom_orders WHERE order_id=?',order.id);
+        expires=Math.min(expires,Math.floor(job.payment_deadline/1000));
+        if (expires<=now+1810) throw checkoutError('window_closed','Too little time remains to start a new session.');
+      }
+      if (current.status !== 'awaiting_payment') throw checkoutError('order_closed','Order has closed.');
+      await run(
+        'INSERT INTO stripe_checkout_attempts(order_id, attempt, expires_at) VALUES(?,?,?) ON CONFLICT DO NOTHING',
+        order.id, (attempt?.attempt || 0) + 1, expires
+      );
+      await syncAttempt(order.id);
+    });
     attempt = await latestAttempt(order.id);
   }
   if (attempt.state === 'paid' || attempt.state === 'pending') return { pending: true };
@@ -170,7 +202,7 @@ async function applyEvent(event) {
   if (typeof session.id !== 'string' || !session.id.startsWith('cs_test_')) return false;
   const order = await get(
     `SELECT o.*, a.order_id, a.attempt FROM orders o JOIN stripe_checkout_attempts a ON a.order_id = o.id
-     WHERE a.session_id = ?`,
+     WHERE a.session_id = ? AND o.payment_provider = 'stripe' AND o.payment_environment = 'test'`,
     session.id
   );
   if (!order) return false;
@@ -184,7 +216,7 @@ async function applyEvent(event) {
     await changeState(order, 'failed');
   } else if (event.type === 'checkout.session.completed' && session.status === 'complete' && session.payment_status === 'unpaid') {
     await changeState(order, 'pending');
-  }
+  } else return false;
   return true;
 }
 

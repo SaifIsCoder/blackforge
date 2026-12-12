@@ -6,6 +6,7 @@ const nodemailer = require('nodemailer');
 const { all, get, run, setting } = require('./db');
 
 const env = process.env;
+const { environment } = require('./environment');
 let transporter = null;
 let transporterKey = '';
 
@@ -49,6 +50,7 @@ async function mark(id, status, error) {
 async function sendEmail(to, subject, text, html) {
   if (!to) return;
   const id = await queue('email', to, subject, text);
+  if (environment === 'test') return mark(id, 'simulated', 'Isolated test');
   const t = await getTransport();
   if (!t) { await mark(id, 'simulated', 'No SMTP configured - logged only'); return; }
   try {
@@ -62,6 +64,7 @@ async function sendEmail(to, subject, text, html) {
 async function sendWhatsApp(to, text) {
   if (!to) return;
   const id = await queue('whatsapp', to, '', text);
+  if (environment === 'test') return mark(id, 'simulated', 'Isolated test');
   const provider = (env.WHATSAPP_PROVIDER || await setting('whatsapp_provider') || 'none').toLowerCase();
   const num = String(to).replace(/[^\d+]/g, '');
   try {

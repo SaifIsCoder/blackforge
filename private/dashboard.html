@@ -40,6 +40,8 @@
 <body>
 <div id="app"><div class="loader" style="padding:80px">Checking access</div></div>
 
+<script src="/js/offers.js"></script>
+<script src="/js/inbox.js"></script>
 <script>
 (function () {
   'use strict';
@@ -66,7 +68,7 @@
       .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
   function money(c) { return SYM + (Number(c || 0) / 100).toFixed(2); }
-  function tex(n) { return '/assets/tex/' + (n || 'stone') + '.svg'; }
+  function tex(n) { return '/assets/tex/' + (/^[a-z0-9_-]+$/i.test(n||'') ? n : 'stone') + '.svg'; }
   function ago(iso) {
     if (!iso) return '';
     var t = new Date(String(iso).replace(' ', 'T') + 'Z').getTime();
@@ -160,7 +162,7 @@
   var TABS = [
     { id: 'overview', label: 'Overview', icon: 'diamond' },
     { id: 'orders', label: 'Orders', icon: 'gold', badge: 'pending_orders' },
-    { id: 'scripts', label: 'Scripts', icon: 'emerald' },
+    { id: 'scripts', label: 'Plugins', icon: 'emerald' },
     { id: 'sales', label: 'Sales', icon: 'redstone' },
     { id: 'users', label: 'Users', icon: 'lapis' },
     { id: 'requests', label: 'Requests', icon: 'amethyst', badge: 'new_requests' },
@@ -169,6 +171,7 @@
     { id: 'logs', label: 'Logs', icon: 'bedrock' },
   ];
   var tab = 'overview';
+  var configReady = false;
 
   function shell() {
     app.innerHTML =
@@ -192,19 +195,20 @@
   }
 
   function renderNav() {
-    document.getElementById('nav').innerHTML = TABS.map(function (t) {
+    document.getElementById('nav').innerHTML = TABS.filter(t=>me.is_primary||!['settings','logs'].includes(t.id)).map(function (t) {
       var n = t.badge ? (overview[t.badge] || 0) : 0;
       return '<button data-t="' + t.id + '" class="' + (t.id === tab ? 'active' : '') + '">' +
         '<img src="' + tex(t.icon) + '" alt="">' + t.label +
         (n ? '<span class="n">' + n + '</span>' : '') + '</button>';
     }).join('');
     document.querySelectorAll('[data-t]').forEach(function (b) {
-      b.onclick = function () { tab = b.dataset.t; renderNav(); render(); };
+      b.onclick = function () { tab = b.dataset.t; renderNav(); if (configReady) render(); };
     });
   }
 
   async function render() {
-    var v = document.getElementById('view');
+    var v = document.createElement('div');
+    document.getElementById('view').replaceChildren(v);
     v.innerHTML = '<div class="loader">Loading</div>';
     try {
       if (tab === 'overview') await viewOverview(v);
@@ -225,26 +229,29 @@
   /* ---------------- overview ---------------- */
   async function viewOverview(v) {
     overview = await A('/overview');
+    if (!v.isConnected) return;
     renderNav();
     var cards = [
-      ['Awaiting verification', overview.pending_orders, overview.pending_orders ? 'red' : 'grey'],
+      ['Payment exceptions', overview.pending_orders, overview.pending_orders ? 'red' : 'grey'],
       ['Awaiting payment', overview.awaiting_payment, 'grey'],
       ['New custom requests', overview.new_requests, overview.new_requests ? 'gold' : 'grey'],
-      ['Scripts live', overview.scripts, 'grey'],
+      ['Plugins live', overview.scripts, 'grey'],
       ['On sale', overview.on_sale, 'grey'],
       ['Customers', overview.customers, 'grey'],
       ['Admins', overview.admins, 'grey'],
       ['Community posts', overview.posts, 'grey'],
     ];
     v.innerHTML =
+      (overview.alerts.length?'<section class="panel"><h3>Request updates</h3>'+overview.alerts.map(x=>'<p>'+esc(x.title)+' · '+esc(x.body)+' · '+ago(x.created_at)+'</p>').join('')+'</section>':'')+
+      (overview.exceptions.length?'<section class="panel"><h3>Payment exceptions</h3>'+overview.exceptions.map(x=>'<p>'+esc([x.kind,x.event_id,x.outcome,x.received_at].join(' / '))+'</p>').join('')+'</section>':'')+
       '<div class="split" style="margin-bottom:18px">' +
       cards.map(function (c) {
         return '<div class="panel stat"><span class="n">' + esc(String(c[1])) + '</span><span class="l">' + esc(c[0]) + '</span></div>';
       }).join('') + '</div>' +
       '<div class="split">' +
       '<div class="panel"><h3 class="panel-title">Revenue</h3>' +
-      '<div class="spread" style="margin-bottom:10px"><span class="muted">All time</span><span class="price">' + money(overview.revenue_cents) + '</span></div>' +
-      '<div class="spread"><span class="muted">Last 30 days</span><span class="price">' + money(overview.revenue_30d) + '</span></div>' +
+      overview.revenue.map(r=>'<p>'+esc(r.payment_environment)+' '+esc(r.currency)+' '+(r.amount/100).toFixed(2)+'</p>').join('') +
+      '<small>Excludes unknown currencies and contested funds.</small>' +
       '<hr class="mc"><h4 style="margin:0 0 10px">Best sellers</h4>' +
       (overview.top.length ? overview.top.map(function (t) {
         return '<div class="spread" style="font-size:15.5px;margin-bottom:7px"><span>' + esc(t.title) + '</span><b>' + t.sales + '</b></div>';
@@ -256,61 +263,32 @@
       }).join('') : '<p class="muted">Nothing yet.</p>') + '</div>' +
       '</div>' +
       (overview.pending_orders ? '<div class="notice warn" style="margin-top:18px"><b>' + overview.pending_orders +
-        ' order(s) are waiting for verification.</b> Customers were told they would be unlocked within 24 hours. ' +
+        ' reversals or historical claims.</b>' +
         '<button class="btn gold sm" id="goOrders" style="margin-left:10px">Open orders</button></div>' : '');
     var g = document.getElementById('goOrders');
     if (g) g.onclick = function () { tab = 'orders'; renderNav(); render(); };
   }
 
   /* ---------------- orders ---------------- */
-  var orderFilter = 'awaiting_verification';
-  async function viewOrders(v) {
-    var data = await A('/orders?status=' + orderFilter);
-    var P = {
-      awaiting_payment: ['gold', 'AWAITING PAYMENT'], awaiting_verification: ['blue', 'VERIFY THIS'],
-      paid: ['green', 'UNLOCKED'], rejected: ['red', 'REJECTED'], cancelled: ['grey', 'CANCELLED'],
-    };
-    v.innerHTML =
-      '<div class="spread" style="margin-bottom:16px"><h2 style="margin:0">Orders</h2>' +
-      '<select id="of" style="width:auto;min-width:210px">' +
-      ['awaiting_verification', 'awaiting_payment', 'paid', 'rejected', 'cancelled', 'all'].map(function (s) {
-        return '<option value="' + s + '"' + (s === orderFilter ? ' selected' : '') + '>' + s.replace(/_/g, ' ') + '</option>';
-      }).join('') + '</select></div>' +
-      (data.orders.length ? data.orders.map(function (o) {
-        var p = P[o.status] || P.awaiting_payment;
-        return '<div class="adm-row">' +
-          '<div class="spread" style="margin-bottom:10px">' +
-          '<div><b class="pixel" style="font-size:16px;color:var(--gold-hi)">' + esc(o.ref) + '</b>' +
-          '<div class="mono muted">' + esc(o.user.username) + ' &lt;' + esc(o.user.email) + '&gt; &middot; ' + esc(o.method) +
-          ' &middot; placed ' + ago(o.created_at) + (o.claimed_at ? ' &middot; reported ' + ago(o.claimed_at) : '') + '</div></div>' +
-          '<div class="row tight"><span class="price">' + money(o.total_cents) + '</span><span class="pill ' + p[0] + '">' + p[1] + '</span></div></div>' +
-          '<div class="mono" style="margin-bottom:8px">' + o.items.map(function (i) { return esc(i.title) + ' (' + money(i.price_cents) + ')'; }).join(' + ') + '</div>' +
-          (o.txn_ref ? '<div class="mono muted">TXN: ' + esc(o.txn_ref) + '</div>' : '') +
-          (o.note ? '<div class="mono muted">Note: ' + esc(o.note) + '</div>' : '') +
-          (o.admin_note ? '<div class="mono muted">Admin note: ' + esc(o.admin_note) + '</div>' : '') +
-          '<div class="row tight" style="margin-top:11px">' +
-          (o.proof_file ? '<a class="btn sm lapis" href="' + BASE + '/api/orders/' + encodeURIComponent(o.ref) + '/proof" target="_blank">View receipt</a>' : '') +
-          (!o.hosted_provider && o.status !== 'paid' ? '<button class="btn emerald sm" data-verify="' + esc(o.ref) + '">Verify &amp; unlock</button>' : '') +
-          (o.status === 'awaiting_verification' ? '<button class="btn red sm" data-reject="' + esc(o.ref) + '">Reject</button>' : '') +
-          '</div></div>';
-      }).join('') : '<div class="panel empty"><h3>No orders with that status</h3></div>');
-
-    document.getElementById('of').onchange = function (e) { orderFilter = e.target.value; render(); };
-
-    v.querySelectorAll('[data-verify]').forEach(function (b) {
-      b.onclick = async function () {
-        if (!(await ask('Unlock this order?', 'The customer gets every script in the order plus an email. Only do this once the money has actually arrived.', 'Verify & unlock'))) return;
-        try { await A('/orders/' + encodeURIComponent(b.dataset.verify) + '/verify', { method: 'POST', body: {} }); toast('Unlocked and customer notified.'); render(); }
-        catch (e) { toast(e.message, 'err'); }
-      };
-    });
-    v.querySelectorAll('[data-reject]').forEach(function (b) {
-      b.onclick = async function () {
-        var r = await prompt2('Reject this payment', [{ key: 'reason', label: 'Reason (emailed to the customer)', type: 'textarea', value: 'We could not find a payment matching this reference.' }]);
-        if (!r) return;
-        try { await A('/orders/' + encodeURIComponent(b.dataset.reject) + '/reject', { method: 'POST', body: { reason: r.reason } }); toast('Customer notified.'); render(); }
-        catch (e) { toast(e.message, 'err'); }
-      };
+  async function viewOrders(v,offset=0) {
+    const data = await A('/orders?status=all&offset='+offset);
+    v.innerHTML='<h2>Orders</h2>'+data.orders.map(o=>`<section class="panel">
+      <h3>${esc(o.ref)} &middot; ${esc(o.username || o.user.username)}</h3>
+      <p>${esc(o.items.map(i=>i.title).join(', '))}</p>
+      <strong>${esc(o.currency || 'Currency unknown')} ${(o.total_cents/100).toFixed(2)}</strong>
+      <p>${esc([o.payment_environment,o.method,o.payment_status,o.adjustment,o.fulfillment_status,o.txn_ref].join(' / '))}</p>
+      ${o.hosted_provider==='stripe' && o.status==='awaiting_payment' ? '<button class="btn" data-sync="'+esc(o.ref)+'">Check Stripe</button>' : ''}
+    </section>`).join('');
+    for (const [label,start] of [['Previous',offset-200],['Next',offset+200]]) {
+      if (start<0 || (start>offset&&!data.more)) continue;
+      const button=document.createElement('button');
+      button.className='btn sm'; button.textContent=label;
+      button.onclick=()=>viewOrders(v,start).catch(err=>toast(err.message,'err'));
+      v.append(button);
+    }
+    v.querySelectorAll('[data-sync]').forEach(b=>b.onclick=async()=>{
+      try {await A('/orders/'+encodeURIComponent(b.dataset.sync)+'/reconcile',{method:'POST',body:{}}); render();}
+      catch(e){toast(e.message,'err');}
     });
   }
 
@@ -360,10 +338,10 @@
   }
 
   async function viewScripts(v) {
-    var data = await A('/scripts');
+    var data = await A('/plugins');
     v.innerHTML =
-      '<div class="spread" style="margin-bottom:16px"><h2 style="margin:0">Scripts (' + data.scripts.length + ')</h2>' +
-      '<button class="btn emerald sm" id="newScript">+ New script</button></div>' +
+      '<div class="spread" style="margin-bottom:16px"><h2 style="margin:0">Plugins (' + data.scripts.length + ')</h2>' +
+      '<button class="btn emerald sm" id="newScript">+ New plugin</button></div>' +
       data.scripts.map(function (s) {
         return '<div class="adm-row"><div class="row" style="gap:14px">' +
           '<span class="slot"><img src="' + tex(s.icon) + '" alt=""></span>' +
@@ -379,6 +357,7 @@
           '<div class="center"><div class="price">' + money(s.price_now) + '</div>' +
           (s.on_sale ? '<div class="mono muted">was ' + money(s.price_cents) + '</div>' : '') + '</div>' +
           '</div><div class="row tight" style="margin-top:11px">' +
+          '<button class="btn sm" data-gallery="' + s.id + '">Images ('+s.images.length+')</button>' +
           '<button class="btn sm" data-edit="' + s.id + '">Edit</button>' +
           '<button class="btn sm lapis" data-file="' + s.id + '">Upload file</button>' +
           (s.on_sale
@@ -388,12 +367,38 @@
           '</div></div>';
       }).join('');
 
+    v.querySelectorAll('[data-gallery]').forEach(b=>b.onclick=()=>{
+      const item=data.scripts.find(x=>x.id===Number(b.dataset.gallery));
+      const path='/plugins/'+item.id+'/images';
+      const m=modal(`<h3>${esc(item.title)} images</h3>
+        <p>The first image is the cover. Move screenshots up to reorder.</p>
+        ${item.images.map((i,n)=>`<div class="panel"><img width="120" src="/api/media/${i.id}" alt="${esc(i.alt)}"><input aria-label="Image description" maxlength="180" value="${esc(i.alt)}" id="alt${i.id}">
+        <button class="btn sm" data-img="${i.id}" data-pos="${n}">Save text</button>
+        ${n?`<button class="btn sm" data-img="${i.id}" data-pos="${n-1}">Move up</button>`:'Cover'}
+        <button class="btn red sm" data-img="${i.id}">Remove</button></div>`).join('')}
+        <form><label>Screenshot (2 MB maximum)<input type="file" required accept="image/png,image/jpeg,image/webp"></label>
+        <label>Alt text<input name="alt" required maxlength="180"></label><button class="btn emerald">Add image</button></form>`);
+      async function change(url,method,body){
+        try{await A(url,{method,body});m.close();render();}catch(e){toast(e.message,'err');}
+      }
+      m.el.querySelectorAll('[data-img]').forEach(x=>x.onclick=()=>{
+        const {img,pos}=x.dataset;
+        if(pos===undefined && !confirm('Remove this image?'))return;
+        change(path+'/'+img,pos===undefined?'DELETE':'PATCH',{position:Number(pos),alt:m.el.querySelector('#alt'+img).value});
+      });
+      m.el.querySelector('form').onsubmit=e=>{
+        e.preventDefault();
+        const f=e.target,reader=new FileReader();
+        reader.onload=()=>change(path,'POST',{alt:f.elements.alt.value,file:reader.result});
+        reader.readAsDataURL(f.querySelector('[type=file]').files[0]);
+      };
+    });
     document.getElementById('newScript').onclick = function () {
-      var m = modal('<h3>New script</h3>' + scriptForm({}) +
+      var m = modal('<h3>New plugin</h3>' + scriptForm({}) +
         '<div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn ghost sm" data-close>Cancel</button>' +
         '<button class="btn emerald sm" id="save">Create</button></div>');
       m.el.querySelector('#save').onclick = async function () {
-        try { await A('/scripts', { method: 'POST', body: readForm(m.el) }); m.close(); toast('Script created.'); render(); }
+        try { await A('/plugins', { method: 'POST', body: readForm(m.el) }); m.close(); toast('Plugin created.'); render(); }
         catch (e) { toast(e.message, 'err'); }
       };
     };
@@ -405,7 +410,7 @@
           '<div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn ghost sm" data-close>Cancel</button>' +
           '<button class="btn emerald sm" id="save">Save changes</button></div>');
         m.el.querySelector('#save').onclick = async function () {
-          try { await A('/scripts/' + s.id, { method: 'PATCH', body: readForm(m.el) }); m.close(); toast('Saved.'); render(); }
+          try { await A('/plugins/' + s.id, { method: 'PATCH', body: readForm(m.el) }); m.close(); toast('Saved.'); render(); }
           catch (e) { toast(e.message, 'err'); }
         };
       };
@@ -416,25 +421,25 @@
         var s = data.scripts.find(function (x) { return x.id === Number(b.dataset.sale); });
         var r = await prompt2('Put "' + s.title + '" on sale', [
           { key: 'sale_price', label: 'Sale price (' + SYM + ') - must be below ' + money(s.price_cents), type: 'number', value: ((s.price_cents * 0.7) / 100).toFixed(2) },
-          { key: 'sale_ends', label: 'Ends (YYYY-MM-DD HH:MM, blank = until you end it)', value: '' },
+          { key: 'sale_ends', label: 'Ends (YYYY-MM-DD HH:MM UTC, blank = until you end it)', value: '' },
         ]);
         if (!r) return;
-        try { await A('/scripts/' + s.id + '/sale', { method: 'POST', body: r }); toast('Live on the Sales page now.'); render(); }
+        try { await A('/plugins/' + s.id + '/sale', { method: 'POST', body: r }); toast('Live on the Sales page now.'); render(); }
         catch (e) { toast(e.message, 'err'); }
       };
     });
 
     v.querySelectorAll('[data-unsale]').forEach(function (b) {
       b.onclick = async function () {
-        try { await A('/scripts/' + b.dataset.unsale + '/sale', { method: 'DELETE' }); toast('Removed from the Sales page.'); render(); }
+        try { await A('/plugins/' + b.dataset.unsale + '/sale', { method: 'DELETE' }); toast('Removed from the Sales page.'); render(); }
         catch (e) { toast(e.message, 'err'); }
       };
     });
 
     v.querySelectorAll('[data-del]').forEach(function (b) {
       b.onclick = async function () {
-        if (!(await ask('Delete this script?', 'If customers already own it, it is retired from the shop instead so their library keeps working.', 'Delete'))) return;
-        try { var r = await A('/scripts/' + b.dataset.del, { method: 'DELETE' }); toast(r.message || 'Deleted.'); render(); }
+        if (!(await ask('Delete this plugin?', 'If customers already own it, it is retired from the shop instead so their library keeps working.', 'Delete'))) return;
+        try { var r = await A('/plugins/' + b.dataset.del, { method: 'DELETE' }); toast(r.message || 'Deleted.'); render(); }
         catch (e) { toast(e.message, 'err'); }
       };
     });
@@ -453,7 +458,7 @@
           var fr = new FileReader();
           fr.onload = async function () {
             try {
-              var r = await A('/scripts/' + b.dataset.file + '/file', { method: 'POST', body: { file: fr.result, filename: f.name } });
+              var r = await A('/plugins/' + b.dataset.file + '/file', { method: 'POST', body: { file: fr.result, filename: f.name } });
               m.close(); toast('Uploaded ' + r.file_name + ' (' + Math.round(r.bytes / 1024) + ' KB).');
             } catch (e) { toast(e.message, 'err'); }
           };
@@ -465,7 +470,7 @@
 
   /* ---------------- sales ---------------- */
   async function viewSales(v) {
-    var data = await A('/scripts');
+    var data = await A('/plugins');
     var onSale = data.scripts.filter(function (s) { return s.on_sale; });
     var off = data.scripts.filter(function (s) { return !s.on_sale && s.active; });
     v.innerHTML =
@@ -490,7 +495,7 @@
 
     v.querySelectorAll('[data-unsale]').forEach(function (b) {
       b.onclick = async function () {
-        try { await A('/scripts/' + b.dataset.unsale + '/sale', { method: 'DELETE' }); toast('Sale ended - removed from the Sales page.'); render(); }
+        try { await A('/plugins/' + b.dataset.unsale + '/sale', { method: 'DELETE' }); toast('Sale ended - removed from the Sales page.'); render(); }
         catch (e) { toast(e.message, 'err'); }
       };
     });
@@ -499,10 +504,10 @@
         var s = data.scripts.find(function (x) { return x.id === Number(b.dataset.sale); });
         var r = await prompt2('Discount "' + s.title + '"', [
           { key: 'sale_price', label: 'Sale price (' + SYM + ') - below ' + money(s.price_cents), type: 'number', value: ((s.price_cents * 0.7) / 100).toFixed(2) },
-          { key: 'sale_ends', label: 'Ends (YYYY-MM-DD HH:MM, blank = manual)', value: '' },
+          { key: 'sale_ends', label: 'Ends (YYYY-MM-DD HH:MM UTC, blank = manual)', value: '' },
         ]);
         if (!r) return;
-        try { await A('/scripts/' + s.id + '/sale', { method: 'POST', body: r }); toast('Now on the Sales page.'); render(); }
+        try { await A('/plugins/' + s.id + '/sale', { method: 'POST', body: r }); toast('Now on the Sales page.'); render(); }
         catch (e) { toast(e.message, 'err'); }
       };
     });
@@ -517,7 +522,7 @@
       '<input type="search" id="uq" placeholder="Search username or email" value="' + esc(userQ) + '" style="width:auto;min-width:250px"></div>' +
       (me.is_primary
         ? '<div class="notice info" style="margin-bottom:14px">You are the <b>primary admin</b>: only you can grant or remove admin status.</div>'
-        : '<div class="notice warn" style="margin-bottom:14px">Only the primary admin can change who is an admin. You can still verify payments, manage scripts and moderate.</div>') +
+        : '<div class="notice warn" style="margin-bottom:14px">Only the primary admin can change who is an admin. You can still manage products and moderate.</div>') +
       data.users.map(function (u) {
         return '<div class="adm-row"><div class="row" style="gap:12px">' +
           '<div class="grow" style="min-width:0">' +
@@ -525,10 +530,10 @@
           (u.is_primary ? '<span class="pill gold">PRIMARY</span>' : u.role === 'admin' ? '<span class="pill red">ADMIN</span>' : '<span class="pill grey">CUSTOMER</span>') +
           (u.banned ? ' <span class="pill red">SUSPENDED</span>' : '') +
           '<div class="mono muted" style="margin-top:5px">' + esc(u.email) + (u.whatsapp ? ' &middot; ' + esc(u.whatsapp) : '') + '</div>' +
-          '<div class="mono muted">' + u.owned + ' script(s) &middot; ' + money(u.spent) + ' spent &middot; joined ' + ago(u.created_at) + '</div>' +
+          '<div class="mono muted">' + u.owned + ' plugins &middot; ' + u.spending.map(x=>esc(x.payment_environment)+' '+esc(x.currency)+' '+(x.amount/100).toFixed(2)).join(', ') + ' &middot; joined ' + ago(u.created_at) + '</div>' +
           '</div></div>' +
           '<div class="row tight" style="margin-top:11px">' +
-          '<button class="btn sm lapis" data-ent="' + u.id + '" data-name="' + esc(u.username) + '">Scripts &amp; locks</button>' +
+          '<button class="btn sm lapis" data-ent="' + u.id + '" data-name="' + esc(u.username) + '">Plugins &amp; locks</button>' +
           (me.is_primary && !u.is_primary
             ? '<button class="btn sm ' + (u.role === 'admin' ? 'gold' : 'emerald') + '" data-role="' + u.id + '" data-cur="' + u.role + '">' +
               (u.role === 'admin' ? 'Remove admin' : 'Make admin') + '</button>'
@@ -547,7 +552,7 @@
         var body = { role: makeAdmin ? 'admin' : 'customer' };
         if (makeAdmin) {
           var r = await prompt2('Appoint a new admin', [
-            { key: 'whatsapp', label: 'WhatsApp number for payment alerts (optional, e.g. +923001234567)', value: '' },
+            { key: 'whatsapp', label: 'WhatsApp number for admin alerts (optional, e.g. +923001234567)', value: '' },
           ]);
           if (!r) return;
           body.whatsapp = r.whatsapp;
@@ -573,7 +578,7 @@
 
   async function openEntitlements(uid, name) {
     var d = await A('/users/' + uid + '/entitlements');
-    var m = modal('<h3>' + esc(name) + ' &mdash; scripts</h3><div id="entBody"></div>');
+    var m = modal('<h3>' + esc(name) + ' &mdash; plugins</h3><div id="entBody"></div>');
     function paint() {
       m.el.querySelector('#entBody').innerHTML =
         (d.entitlements.length ? d.entitlements.map(function (e) {
@@ -587,7 +592,7 @@
         '<hr class="mc"><div class="row"><select id="grantSel" class="grow">' +
         d.catalogue.map(function (c) { return '<option value="' + c.id + '">' + esc(c.title) + '</option>'; }).join('') +
         '</select><button class="btn emerald sm" id="grantBtn">Grant access</button></div>' +
-        '<p class="muted" style="margin:12px 0 0;font-size:14.5px">Locking affects only this customer and only this script. They are notified either way.</p>';
+        '<p class="muted" style="margin:12px 0 0;font-size:14.5px">Locking affects only this customer and only this plugin. They are notified either way.</p>';
 
       m.el.querySelectorAll('[data-lock]').forEach(function (b) {
         b.onclick = async function () {
@@ -599,7 +604,7 @@
       });
       m.el.querySelectorAll('[data-rev]').forEach(function (b) {
         b.onclick = async function () {
-          if (!(await ask('Revoke access?', 'The script leaves their library entirely.', 'Revoke'))) return;
+          if (!(await ask('Revoke access?', 'The plugin leaves their library entirely.', 'Revoke'))) return;
           try {
             await A('/users/' + uid + '/entitlements/' + b.dataset.rev, { method: 'DELETE' });
             d = await A('/users/' + uid + '/entitlements'); paint();
@@ -617,41 +622,10 @@
   }
 
   /* ---------------- custom requests ---------------- */
-  async function viewRequests(v) {
-    var data = await A('/requests');
-    var P = { new: ['blue', 'NEW'], reviewing: ['gold', 'SCOPING'], quoted: ['green', 'QUOTED'], accepted: ['green', 'ACCEPTED'], declined: ['red', 'DECLINED'], done: ['grey', 'DELIVERED'] };
-    v.innerHTML = '<h2>Custom requests</h2>' +
-      (data.requests.length ? data.requests.map(function (r) {
-        var p = P[r.status] || P.new;
-        return '<div class="adm-row">' +
-          '<div class="spread" style="margin-bottom:9px"><div>' +
-          '<b class="pixel" style="font-size:15px">' + esc(r.title) + '</b>' +
-          '<div class="mono muted" style="margin-top:5px">' + esc(r.ref) + ' &middot; ' + esc(r.username || 'guest') +
-          ' &lt;' + esc(r.contact) + '&gt; &middot; ' + ago(r.created_at) + '</div></div>' +
-          '<span class="pill ' + p[0] + '">' + p[1] + '</span></div>' +
-          '<div class="mono muted" style="margin-bottom:8px">' + esc(r.category) + ' &middot; ' + esc(r.platform) + ' &middot; MC ' + esc(r.mc_version) +
-          ' &middot; budget ' + (r.budget_cents ? money(r.budget_cents) : 'open') + ' &middot; deadline ' + esc(r.deadline || 'flexible') + '</div>' +
-          '<p style="margin:0 0 10px;white-space:pre-wrap">' + esc(r.description) + '</p>' +
-          (r.quote_cents ? '<div class="notice" style="margin-bottom:8px">Quoted ' + money(r.quote_cents) + (r.admin_note ? ' &mdash; ' + esc(r.admin_note) : '') + '</div>' : '') +
-          '<button class="btn sm emerald" data-req="' + esc(r.ref) + '">Respond</button></div>';
-      }).join('') : '<div class="panel empty"><h3>No requests yet</h3></div>');
-
-    v.querySelectorAll('[data-req]').forEach(function (b) {
-      b.onclick = async function () {
-        var r = data.requests.find(function (x) { return x.ref === b.dataset.req; });
-        var out = await prompt2('Respond to ' + r.ref, [
-          { key: 'status', label: 'Status', type: 'select', options: ['new', 'reviewing', 'quoted', 'accepted', 'declined', 'done'], value: r.status },
-          { key: 'quote', label: 'Quote (' + SYM + ', blank to leave unchanged)', type: 'number', value: r.quote_cents ? (r.quote_cents / 100).toFixed(2) : '' },
-          { key: 'admin_note', label: 'Message to the customer', type: 'textarea', value: r.admin_note || '' },
-        ]);
-        if (!out) return;
-        try { await A('/requests/' + encodeURIComponent(r.ref), { method: 'PATCH', body: out }); toast('Customer updated.'); render(); }
-        catch (e) { toast(e.message, 'err'); }
-      };
-    });
+  function viewRequests(v) {
+    window.requestInbox(v,A,esc,toast,true);
   }
 
-  /* ---------------- community ---------------- */
   async function viewCommunity(v) {
     var data = await A('/community');
     v.innerHTML =
@@ -710,8 +684,7 @@
       '<form class="panel" id="siteForm"><h3 class="panel-title">Storefront</h3>' +
       '<div class="field"><span class="label">Site name</span><input type="text" data-s="site_name" value="' + esc(s.site_name) + '"></div>' +
       '<div class="field"><span class="label">Tagline</span><input type="text" data-s="site_tagline" value="' + esc(s.site_tagline) + '"></div>' +
-      '<div class="row" style="gap:12px"><div class="field grow"><span class="label">Currency symbol</span><input type="text" data-s="currency_symbol" value="' + esc(s.currency_symbol) + '"></div>' +
-      '<div class="field grow"><span class="label">Delivery promise (hours)</span><input type="number" data-s="payment_window_hours" value="' + esc(s.payment_window_hours) + '"></div></div>' +
+      '<div class="row" style="gap:12px"><div class="field grow"><span class="label">Currency symbol</span><input type="text" data-s="currency_symbol" value="' + esc(s.currency_symbol) + '"></div></div>' +
       '<div class="field"><span class="label">Support link</span><input type="text" data-s="support_channel" value="' + esc(s.support_channel) + '"></div>' +
       '<button class="btn emerald block" type="submit">Save storefront</button></form>' +
 
@@ -737,53 +710,7 @@
       '<button class="btn emerald block" type="submit">Save SMTP</button></form>' +
       '</div>' +
 
-      '<div class="panel" style="margin-top:18px"><h3 class="panel-title">Payment accounts shown at checkout</h3>' +
-      '<div id="pmList"></div>' +
-      '<div class="row" style="margin-top:12px"><button class="btn sm" id="addPm">+ Add a method</button>' +
-      '<button class="btn emerald sm" id="savePm">Save payment methods</button></div></div>' +
-
       '<div class="panel" style="margin-top:18px"><h3 class="panel-title">Notification outbox</h3><div id="outbox"><div class="loader">Loading</div></div></div>';
-
-    var methods = d.payment_methods.slice();
-    function paintPm() {
-      document.getElementById('pmList').innerHTML = methods.map(function (m, i) {
-        return '<div class="adm-row"><div class="row" style="gap:10px">' +
-          '<span class="slot sm"><img src="' + tex(m.icon) + '" alt=""></span>' +
-          '<input type="text" class="grow" data-pm="' + i + '" data-k="label" value="' + esc(m.label) + '" placeholder="Label">' +
-          '<select data-pm="' + i + '" data-k="icon" style="width:auto">' +
-          ICONS.map(function (ic) { return '<option value="' + ic + '"' + (ic === m.icon ? ' selected' : '') + '>' + ic + '</option>'; }).join('') +
-          '</select>' +
-          '<button class="btn red sm" data-rmpm="' + i + '">Remove</button></div>' +
-          '<div class="field" style="margin:10px 0 0"><span class="label">Details - one per line as: label | value</span>' +
-          '<textarea data-pm="' + i + '" data-k="fields" style="min-height:80px">' +
-          esc((m.fields || []).map(function (f) { return f.k + ' | ' + f.v; }).join('\n')) + '</textarea></div>' +
-          '<div class="field" style="margin:0"><span class="label">Note shown to the buyer</span>' +
-          '<input type="text" data-pm="' + i + '" data-k="note" value="' + esc(m.note || '') + '"></div></div>';
-      }).join('');
-      document.querySelectorAll('[data-rmpm]').forEach(function (b) {
-        b.onclick = function () { methods.splice(Number(b.dataset.rmpm), 1); paintPm(); };
-      });
-    }
-    paintPm();
-    document.getElementById('addPm').onclick = function () {
-      methods.push({ id: '', label: 'New method', icon: 'iron', fields: [], note: '' });
-      paintPm();
-    };
-    document.getElementById('savePm').onclick = async function () {
-      var out = methods.map(function (m, i) { return { id: m.id, label: m.label, icon: m.icon, note: m.note, fields: m.fields }; });
-      document.querySelectorAll('[data-pm]').forEach(function (el) {
-        var i = Number(el.dataset.pm), k = el.dataset.k;
-        if (k === 'fields') {
-          out[i].fields = el.value.split('\n').map(function (line) {
-            var p = line.split('|').map(function (x) { return x.trim(); });
-            return p[0] ? { k: p[0], v: p[1] || '' } : null;
-          }).filter(Boolean);
-        } else out[i][k] = el.value;
-      });
-      out.forEach(function (m) { if (!m.id) m.id = m.label.toLowerCase().replace(/[^a-z0-9]+/g, '-'); });
-      try { await A('/settings', { method: 'PUT', body: { payment_methods: out } }); toast('Checkout details updated.'); render(); }
-      catch (e) { toast(e.message, 'err'); }
-    };
 
     function saveForm(id) {
       document.getElementById(id).onsubmit = async function (e) {
@@ -834,11 +761,12 @@
 
   /* ---------------- boot ---------------- */
   async function boot() {
+    shell();
     try {
       var cfg = await fetch('/api/config').then(function (r) { return r.json(); });
-      SYM = cfg.currency_symbol || '$';
+      SYM = esc(cfg.currency_symbol || '$');
     } catch (e) {}
-    shell();
+    configReady = true;
     await render();
   }
 

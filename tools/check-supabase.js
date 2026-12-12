@@ -5,14 +5,16 @@ async function check() {
   const missing = required.filter((name) => !process.env[name]?.trim() || process.env[name].startsWith('REPLACE_'));
   if (missing.length) throw new Error(`Fill in ${missing.join(', ')} in .env.supabase.`);
 
+  const { schemaName,environment } = require('../src/environment');
+  if(environment!=='test') throw new Error('Storage checks require a dedicated test profile.');
   const { db, get, tx } = require('../src/db');
   try {
     const schema = await tx(() => get(`
       SELECT current_schema() AS name,
-             to_regclass('blackforge.orders') IS NOT NULL AS orders_ready,
-             to_regclass('blackforge.entitlements') IS NOT NULL AS entitlements_ready
+             to_regclass('orders') IS NOT NULL AS orders_ready,
+             to_regclass('entitlements') IS NOT NULL AS entitlements_ready
     `));
-    if (schema.name !== 'blackforge' || !schema.orders_ready || !schema.entitlements_ready) {
+    if (schema.name !== schemaName || !schema.orders_ready || !schema.entitlements_ready) {
       throw new Error('The Blackforge PostgreSQL schema is incomplete.');
     }
     console.log('PASS PostgreSQL connection, transaction, and Blackforge schema.');

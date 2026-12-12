@@ -1,7 +1,9 @@
 document.addEventListener('bf:ready', async () => {
   const { api, esc, money, tex, avatar, hearts, timeAgo, toast, State, loadSession, renderChrome } = BF;
   const root = document.getElementById('root');
-  const nextUrl = new URLSearchParams(location.search).get('next') || '/account.html';
+  const target = URL.parse(new URLSearchParams(location.search).get('next') || '/account.html', location.origin);
+  const nextUrl = target?.origin === location.origin && ['http:', 'https:'].includes(target.protocol)
+    && !target.username && !target.password ? target.href : '/account.html';
 
   /* ---------------- signed out: login + register ---------------- */
   function renderAuth() {
@@ -20,7 +22,6 @@ document.addEventListener('bf:ready', async () => {
           <div class="field"><span class="label">Password</span>
             <input type="password" id="lp" autocomplete="current-password" required></div>
           <button class="btn emerald block lg" type="submit">Sign in</button>
-          <p class="muted" style="margin:14px 0 0;font-size:14.5px">Trying the demo? Use <code>CobbleCrafter</code> / <code>demo1234</code>.</p>
         </form>
 
         <form class="panel" id="regForm">
@@ -41,7 +42,7 @@ document.addEventListener('bf:ready', async () => {
           <span class="slot"><img src="/assets/tex/emerald.svg" alt=""></span>
           <div class="grow">
             <h3 style="margin:0 0 8px">What an account gets you</h3>
-            <p class="muted" style="margin:0">A cart that follows you between devices, a permanent library of everything you have bought, re-downloads whenever a server dies, and the ability to review the scripts you own.</p>
+            <p class="muted" style="margin:0">A cart that follows you between devices, a permanent library of everything you have bought, re-downloads whenever a server dies, and the ability to review the plugins you own.</p>
           </div>
         </div>
       </div>`;
@@ -99,7 +100,7 @@ document.addEventListener('bf:ready', async () => {
             ${u.bio ? `<div style="margin-top:6px">${esc(u.bio)}</div>` : ''}
           </div>
           <div class="row tight">
-            <span class="pill green">${State.owned} script${State.owned === 1 ? '' : 's'} owned</span>
+            <span class="pill green">${State.owned} plugin${State.owned === 1 ? '' : 's'} owned</span>
             <button class="btn sm red" id="logout">Sign out</button>
           </div>
         </div>
@@ -126,23 +127,23 @@ document.addEventListener('bf:ready', async () => {
         <span class="slot"><img src="/assets/tex/oak.svg" alt=""></span>
         <h3>Your library is empty</h3>
         <p>Anything you buy lands here permanently.</p>
-        <a class="btn emerald" href="/scripts.html" style="margin-top:12px">Browse the shop</a></div>`;
+        <a class="btn emerald" href="/plugins.html" style="margin-top:12px">Browse the shop</a></div>`;
     }
     return `<div class="panel">
-      <h2 class="panel-title">${items.length} script${items.length === 1 ? '' : 's'} you own</h2>
+      <h2 class="panel-title">${items.length} plugin${items.length === 1 ? '' : 's'} you own</h2>
       ${items.map((s) => `
         <div class="lib-row">
           <span class="slot"><img src="${tex(s.icon)}" alt=""></span>
           <div class="grow" style="min-width:0">
-            <a href="/script.html?s=${encodeURIComponent(s.slug)}" style="font-family:var(--font-pixel);font-size:18px;display:block;margin-bottom:6px">${esc(s.title)}</a>
+            <a href="/plugin.html?s=${encodeURIComponent(s.slug)}" style="font-family:var(--font-pixel);font-size:18px;display:block;margin-bottom:6px">${esc(s.title)}</a>
             <span class="rating-line">v${esc(s.version)} &middot; ${esc(s.platform)} &middot; added ${esc(timeAgo(s.granted_at))}${s.source === 'grant' ? ' &middot; granted by an admin' : ''}</span>
           </div>
           ${s.locked
-            ? `<span class="pill red">LOCKED BY ADMIN</span>`
+            ? `<span class="pill red">ACCESS RESTRICTED</span>`
             : `<a class="btn emerald sm" href="/api/download/${encodeURIComponent(s.slug)}">Download</a>`}
           ${!s.reviewed && !s.locked ? `<button class="btn sm ghost" data-review="${esc(s.slug)}">Review</button>` : ''}
         </div>`).join('')}
-      <p class="muted" style="margin:14px 0 0;font-size:14.5px">A locked script means an admin has paused your access for that item. Ask in #script-help and it will be sorted.</p>
+      <p class="muted" style="margin:14px 0 0;font-size:14.5px">For a payment restriction or administrator lock, contact support privately.</p>
     </div>`;
   }
 
@@ -150,11 +151,11 @@ document.addEventListener('bf:ready', async () => {
     const { orders } = await api('/api/orders');
     if (!orders.length) {
       return `<div class="panel empty"><span class="slot"><img src="/assets/tex/gold.svg" alt=""></span>
-        <h3>No orders yet</h3><a class="btn emerald" href="/scripts.html" style="margin-top:12px">Browse the shop</a></div>`;
+        <h3>No orders yet</h3><a class="btn emerald" href="/plugins.html" style="margin-top:12px">Browse the shop</a></div>`;
     }
     const P = { awaiting_payment: ['gold', 'AWAITING PAYMENT'], awaiting_verification: ['blue', 'BEING CHECKED'], paid: ['green', 'UNLOCKED'], rejected: ['red', 'NEEDS ATTENTION'], cancelled: ['grey', 'CANCELLED'] };
     return `<div class="panel scroll-x">
-      <h2 class="panel-title">Your orders</h2>
+      <a class="btn sm" href="/custom.html#mine">Custom requests</a><h2 class="panel-title">Your orders</h2>
       <table class="mc">
         <thead><tr><th>Reference</th><th>Items</th><th>Total</th><th>Status</th><th>Placed</th><th></th></tr></thead>
         <tbody>
@@ -163,8 +164,8 @@ document.addEventListener('bf:ready', async () => {
             return `<tr>
               <td><b>${esc(o.ref)}</b></td>
               <td>${o.items.map((i) => esc(i.title)).join('<br>')}</td>
-              <td class="nowrap">${money(o.total_cents)}</td>
-              <td><span class="pill ${p[0]}">${p[1]}</span></td>
+              <td class="nowrap">${esc(o.currency||'Unknown')} ${(o.total_cents/100).toFixed(2)}</td>
+              <td><span class="pill ${p[0]}">${esc(o.adjustment==='none'?o.payment_status:o.adjustment)}</span></td>
               <td class="nowrap">${esc(timeAgo(o.created_at))}</td>
               <td><a class="btn sm" href="/order.html?ref=${encodeURIComponent(o.ref)}">Open</a></td>
             </tr>`;
@@ -223,8 +224,8 @@ document.addEventListener('bf:ready', async () => {
           <button class="btn lapis block" type="submit">Update password</button>
           <hr class="mc">
           <p class="muted" style="margin:0;font-size:14.5px">
-            This is a customer account: you can buy scripts, download what you own and post in the community.
-            Store settings, pricing and script management are not part of a customer account.
+            This is a customer account: you can buy plugins, download what you own and post in the community.
+            Store settings, pricing and plugin management are not part of a customer account.
           </p>
         </form>
       </div>`;
@@ -247,7 +248,7 @@ document.addEventListener('bf:ready', async () => {
     document.querySelectorAll('[data-review]').forEach((b) => {
       b.onclick = () => {
         const m = BF.modal(`
-          <h3>Review this script</h3>
+          <h3>Review this plugin</h3>
           <div class="field"><span class="label">Rating</span>
             <select id="rv"><option value="5">5 - excellent</option><option value="4">4 - good</option>
             <option value="3">3 - fine</option><option value="2">2 - disappointing</option><option value="1">1 - bad</option></select></div>
@@ -256,7 +257,7 @@ document.addEventListener('bf:ready', async () => {
             <button class="btn emerald sm" id="rs">Post review</button></div>`);
         m.el.querySelector('#rs').onclick = async () => {
           try {
-            await api(`/api/scripts/${encodeURIComponent(b.dataset.review)}/reviews`, {
+            await api(`/api/plugins/${encodeURIComponent(b.dataset.review)}/reviews`, {
               method: 'POST',
               body: { rating: Number(m.el.querySelector('#rv').value), body: m.el.querySelector('#rb').value },
             });

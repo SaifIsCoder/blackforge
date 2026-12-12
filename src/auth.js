@@ -2,8 +2,10 @@
 const crypto = require('crypto');
 const { all, get, run } = require('./db');
 
-const CUSTOMER_COOKIE = 'bf_sess';
-const ADMIN_COOKIE = 'bf_adm';
+const { directory } = require('./environment');
+const suffix = directory ? '_' + directory : '';
+const CUSTOMER_COOKIE = 'bf_sess' + suffix;
+const ADMIN_COOKIE = 'bf_adm' + suffix;
 const DAY = 86400000;
 
 /* ---------- passwords (scrypt, no native deps) ---------- */
@@ -23,13 +25,16 @@ function verifyPassword(plain, stored) {
 
 /* ---------- cookies ---------- */
 function parseCookies(req) {
-  const out = {};
+  const out = Object.create(null);
   const raw = req.headers.cookie;
   if (!raw) return out;
   for (const part of raw.split(';')) {
     const i = part.indexOf('=');
     if (i < 0) continue;
-    out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    const name = part.slice(0,i).trim();
+    if (name !== ADMIN_COOKIE && name !== CUSTOMER_COOKIE) continue;
+    try { out[name] = decodeURIComponent(part.slice(i+1).trim()); }
+    catch { /* Ignore malformed cookie values. */ }
   }
   return out;
 }
@@ -41,7 +46,7 @@ function setCookie(res, name, value, maxAgeMs) {
     'SameSite=Lax',
     `Max-Age=${Math.floor(maxAgeMs / 1000)}`,
   ];
-  if (process.env.VERCEL || process.env.SECURE_COOKIES === '1') bits.push('Secure');
+  if (require('./environment').environment === 'production' || process.env.VERCEL || process.env.SECURE_COOKIES === '1') bits.push('Secure');
   appendCookie(res, bits.join('; '));
 }
 function clearCookie(res, name) {
@@ -76,7 +81,7 @@ async function userFromToken(token, scope) {
      WHERE s.token = ? AND s.scope = ? AND s.expires_at > datetime('now')`,
     token, scope
   );
-  if (!row || row.banned) return null;
+  if (!row || row.banned || row.role !== scope) return null;
   return row;
 }
 

@@ -1,5 +1,6 @@
 node_modules/
 data/
+storage/deliveries/
 storage/proofs/
 storage/scripts/
 .env

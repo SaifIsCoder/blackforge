@@ -3,7 +3,7 @@ document.addEventListener('bf:ready', async () => {
   const formArea = document.getElementById('formArea');
   const mine = document.getElementById('mine');
 
-  let opts = { categories: ['plugin'], platforms: ['Paper / Spigot'], sla_hours: 24 };
+  let opts = { categories: ['plugin'], platforms: ['Paper / Spigot'] };
   try { opts = await api('/api/custom-requests/options'); } catch {}
 
   if (!State.user) {
@@ -66,7 +66,7 @@ document.addEventListener('bf:ready', async () => {
       </div>
 
       <div class="notice info" style="margin-bottom:16px">
-        Sending this alerts <b>every admin</b> by email and WhatsApp straight away. Expect a first reply within ${opts.sla_hours} hours.
+        Track replies in your private request inbox.
       </div>
 
       <button class="btn emerald block lg" type="submit">Send the brief</button>
@@ -92,8 +92,7 @@ document.addEventListener('bf:ready', async () => {
       BF.modal(`
         <h3>Brief sent</h3>
         <p>Your reference is <b class="pixel" style="color:var(--gold-hi)">${esc(r.ref)}</b>.</p>
-        <p class="muted">${esc(r.message)} We alerted ${r.notified.emails} admin email${r.notified.emails === 1 ? '' : 's'}
-        and ${r.notified.phones} WhatsApp number${r.notified.phones === 1 ? '' : 's'}.</p>
+        <p class="muted">${esc(r.message)}</p>
         <div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn emerald sm" data-close>Got it</button></div>`);
       e.target.reset();
       loadMine();
@@ -102,33 +101,7 @@ document.addEventListener('bf:ready', async () => {
     btn.textContent = 'Send the brief';
   };
 
-  const P = { new: ['blue', 'RECEIVED'], reviewing: ['gold', 'BEING SCOPED'], quoted: ['green', 'QUOTED'], accepted: ['green', 'ACCEPTED'], declined: ['red', 'DECLINED'], done: ['green', 'DELIVERED'] };
-
-  async function loadMine() {
-    try {
-      const { requests } = await api('/api/custom-requests/mine');
-      if (!requests.length) { mine.innerHTML = ''; return; }
-      mine.innerHTML = `
-        <div class="section-head" id="mineHead"><h2 style="margin:0">Your requests</h2></div>
-        ${requests.map((r) => {
-          const p = P[r.status] || P.new;
-          return `<div class="req-row">
-            <div class="spread" style="margin-bottom:8px">
-              <b class="pixel" style="font-size:18px">${esc(r.title)}</b>
-              <span class="pill ${p[0]}">${p[1]}</span>
-            </div>
-            <div class="rating-line" style="margin-bottom:8px">
-              ${esc(r.ref)} &middot; ${esc(r.category)} &middot; ${esc(r.platform)} &middot; MC ${esc(r.mc_version)} &middot; sent ${esc(timeAgo(r.created_at))}
-              ${r.budget_cents ? ' &middot; your budget ' + money(r.budget_cents) : ''}
-            </div>
-            <p class="muted" style="margin:0 0 8px">${esc(r.description.slice(0, 260))}${r.description.length > 260 ? '...' : ''}</p>
-            ${r.quote_cents ? `<div class="notice" style="margin-bottom:8px"><b>Quote: ${money(r.quote_cents)}</b>${r.admin_note ? ' &mdash; ' + esc(r.admin_note) : ''}</div>` : ''}
-            ${!r.quote_cents && r.admin_note ? `<div class="notice info">${esc(r.admin_note)}</div>` : ''}
-          </div>`;
-        }).join('')}`;
-    } catch {}
-  }
-
+  function loadMine(){ window.requestInbox(mine,api,esc,toast,false); }
   loadMine();
-  if (location.hash === '#mine') setTimeout(() => document.getElementById('mineHead') && document.getElementById('mineHead').scrollIntoView(), 300);
+  if(location.hash==='#mine')mine.scrollIntoView();
 });

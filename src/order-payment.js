@@ -1,37 +1,34 @@
 'use strict';
-const { all, run, tx, paymentMethods, SAFEPAY_SANDBOX, STRIPE_TEST_MODE } = require('./db');
+const { get, tx, STRIPE_TEST_MODE } = require('./db');
 
-const SAFEPAY_METHOD = { id: 'safepay', label: 'Safepay Sandbox', icon: 'emerald' };
-const STRIPE_METHOD = { id: 'stripe', label: 'Stripe Test', icon: 'emerald' };
+const { fulfillPlugins } = require('./fulfillment');
+const { environment } = require('./environment');
+const SAFEPAY_METHOD = { id: 'safepay', provider: 'safepay', currency: 'PKR', label: 'Safepay Sandbox', icon: 'emerald' };
+const STRIPE_METHOD = { id: 'stripe', provider: 'stripe', currency: 'USD', label: 'Stripe Test', icon: 'emerald' };
 const hostedMethods = [STRIPE_METHOD, SAFEPAY_METHOD];
-const hostedMethod = (order) => hostedMethods.find((method) => method.label === order.method);
+const hostedMethod = (order) => hostedMethods.find((method) => method.id === order.payment_provider);
 
 async function checkoutMethods() {
-  if (STRIPE_TEST_MODE) return [STRIPE_METHOD];
-  if (SAFEPAY_SANDBOX) return [SAFEPAY_METHOD];
-  return (await paymentMethods()).filter((method) =>
-    !hostedMethods.some((hosted) => hosted.id === method.id || hosted.label === method.label));
+  return STRIPE_TEST_MODE && require('./stripe').testConfig() ? [STRIPE_METHOD] : [];
 }
 
-async function fulfillOrder(order, { adminId = null, adminNote = '', transactionRef = order.txn_ref } = {}) {
-  return await tx(async () => {
-    const result = await run(
-      `UPDATE orders SET status = 'paid', verified_at = datetime('now'), verified_by = ?, admin_note = ?, txn_ref = ?
-       WHERE id = ? AND status = ? AND status <> 'paid'`,
-      adminId, adminNote, transactionRef, order.id, order.status
+async function fulfillOrder(order, { transactionRef, provider }) {
+  if (environment !== 'test' || !STRIPE_TEST_MODE || provider !== 'stripe' || hostedMethod(order) !== STRIPE_METHOD
+      || order.currency !== 'USD' || !transactionRef) return null;
+  return tx(async () => {
+    const paid = await get(
+      `UPDATE orders SET status = 'paid', payment_status = 'paid', verified_at = datetime('now'),
+       verified_by = ?, admin_note = ?, txn_ref = ?
+       WHERE id = ? AND payment_provider = ? AND payment_environment = ? AND order_type IN ('plugin','custom')
+       AND status = ? AND fulfillment_status = 'pending'
+       AND payment_status IN ('pending','processing','expired','failed')
+       AND total_cents = ? RETURNING *`,
+      null, '', transactionRef, order.id, provider, environment, 'awaiting_payment', order.total_cents
     );
-    if (!result.changes) return null;
-
-    const items = await all('SELECT * FROM order_items WHERE order_id = ?', order.id);
-    if (!items.length) throw new Error('Cannot fulfill an order with no items.');
-    for (const item of items) {
-      await run(
-        `INSERT INTO entitlements(user_id, script_id, order_id, source, granted_by, locked)
-         VALUES(?,?,?,'purchase',?,0)
-         ON CONFLICT(user_id, script_id) DO UPDATE SET locked = 0, order_id = excluded.order_id`,
-        order.user_id, item.script_id, order.id, adminId
-      );
-    }
+    if (!paid) return null;
+    const items = paid.order_type==='custom' ? await require('./offers').activate(paid) : await fulfillPlugins(paid);
+    await require('./settlement').applyPending(paid);
+    await require('./settlement').notify(paid, 'Payment confirmed');
     return items;
   });
 }

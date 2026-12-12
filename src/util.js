@@ -22,7 +22,8 @@ async function expireSales() {
 }
 
 function isOnSale(s) {
-  return !!(s.on_sale && s.sale_cents != null && s.sale_cents < s.price_cents);
+  return !!(s.on_sale && s.sale_cents != null && s.sale_cents < s.price_cents &&
+    (!s.sale_ends || s.sale_ends > new Date().toISOString().slice(0,19).replace('T',' ')));
 }
 function effectivePrice(s) {
   return isOnSale(s) ? s.sale_cents : s.price_cents;
@@ -37,12 +38,41 @@ function maskEmail(email) {
   return `${head}${'*'.repeat(Math.max(3, name.length - 2))}${tail}@${domain}`;
 }
 
-async function scriptRow(s, extra = {}) {
-  if (!s) return null;
-  const stats = await get(
-    'SELECT COUNT(*) n, COALESCE(AVG(rating), 0) avg FROM reviews WHERE script_id = ? AND hidden = 0',
-    s.id
-  );
+// Keep catalog queries bounded regardless of the number of plugins on a page.
+async function scriptRows(rows) {
+  if (!rows.length) return [];
+  const ids=rows.map(s=>s.id);
+  const filter='script_id IN ('+ids.map(()=>'?').join(',')+')';
+  const [stats,images,features]=await Promise.all([
+    all(`SELECT script_id,COUNT(*) n,AVG(rating) avg FROM reviews WHERE hidden=0 AND ${filter} GROUP BY script_id`,...ids),
+    all(`SELECT script_id,id,alt FROM plugin_images WHERE ${filter} ORDER BY position,id`,...ids),
+    all(`SELECT script_id,icon,title,body FROM features WHERE ${filter} ORDER BY sort,id`,...ids),
+  ]);
+  const extras=new Map(ids.map(id=>[id,{rating:0,review_count:0,images:[],features:[]}]));
+  for(const row of stats) Object.assign(extras.get(row.script_id),{rating:Math.round(row.avg*10)/10,review_count:row.n});
+  for(const {script_id,...image} of images) extras.get(script_id).images.push(image);
+  for(const {script_id,...feature} of features) extras.get(script_id).features.push(feature);
+  return rows.map(s=>formatScript(s,extras.get(s.id)));
+}
+
+async function scriptRow(s,extra={}) {
+  if(!s) return null;
+  return {...(await scriptRows([s]))[0],...extra};
+}
+
+// The caller aliases scripts as s and binds the signed-in customer ID.
+const shoppingFields=`
+  EXISTS(SELECT 1 FROM entitlements e WHERE e.user_id=? AND e.script_id=s.id
+    AND ${require('./settlement').validEntitlement}) AS owned,
+  EXISTS(SELECT 1 FROM entitlements e WHERE e.user_id=? AND e.script_id=s.id) AS entitlement,
+  EXISTS(SELECT 1 FROM cart_items c WHERE c.user_id=? AND c.script_id=s.id) AS in_cart,
+  (SELECT o.ref FROM orders o JOIN order_items i ON i.order_id=o.id
+    WHERE o.user_id=? AND i.script_id=s.id AND o.status='awaiting_payment'
+      AND o.order_type='plugin' AND o.payment_provider='stripe' AND o.payment_environment='test'
+    ORDER BY o.id DESC LIMIT 1) AS pending_ref`;
+const shoppingArgs=id=>[id,id,id,id];
+
+function formatScript(s, extra) {
   const sale = isOnSale(s);
   return {
     id: s.id,
@@ -66,9 +96,10 @@ async function scriptRow(s, extra = {}) {
     sale_ends: s.sale_ends,
     price_now: effectivePrice(s),
     discount_pct: sale ? Math.round((1 - s.sale_cents / s.price_cents) * 100) : 0,
-    rating: Math.round(stats.avg * 10) / 10,
-    review_count: stats.n,
-    features: await all('SELECT icon, title, body FROM features WHERE script_id = ? ORDER BY sort, id', s.id),
+    ...(s.owned===undefined?{}:{
+      owned:!!s.owned, locked_for_you:!!s.entitlement&&!s.owned,
+      pending_ref:s.pending_ref, in_cart:!!s.in_cart,
+    }),
     created_at: s.created_at,
     updated_at: s.updated_at,
     ...extra,
@@ -83,13 +114,20 @@ function extractTags(body) {
 
 async function ownsScript(userId, scriptId) {
   if (!userId) return false;
-  const e = await get('SELECT locked FROM entitlements WHERE user_id = ? AND script_id = ?', userId, scriptId);
-  return !!e && !e.locked;
+  return !!await get(`SELECT 1 FROM entitlements e WHERE e.user_id=? AND e.script_id=?
+    AND ${require('./settlement').validEntitlement}`, userId, scriptId);
 }
 
 const asyncRoute = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
+function priceCents(value) {
+  if(!['string','number'].includes(typeof value) || !/^(?:\d+|\d*\.\d{1,2})$/.test(String(value))) return NaN;
+  return Math.round(Number(value)*100);
+}
+
 module.exports = {
+  scriptRows, shoppingFields, shoppingArgs,
+  priceCents,
   clean, slugify, makeRef, money, expireSales, isOnSale, effectivePrice,
   maskEmail, scriptRow, extractTags, ownsScript, asyncRoute,
 };

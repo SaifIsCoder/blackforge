@@ -9,7 +9,7 @@ const router = express.Router();
 const CHANNELS = [
   { id: 'general', label: 'general', icon: 'grass_top', blurb: 'Say hi, hang out, talk servers.' },
   { id: 'script-help', label: 'script-help', icon: 'redstone', blurb: 'Stuck on a config? Ask here.' },
-  { id: 'showcase', label: 'showcase', icon: 'diamond', blurb: 'Show what you built with our scripts.' },
+  { id: 'showcase', label: 'showcase', icon: 'diamond', blurb: 'Show what you built with our plugins.' },
   { id: 'bug-reports', label: 'bug-reports', icon: 'netherrack', blurb: 'Found something broken? Tell us.' },
   { id: 'suggestions', label: 'suggestions', icon: 'emerald', blurb: 'Ideas for the next release.' },
   { id: 'off-topic', label: 'off-topic', icon: 'lapis', blurb: 'Anything that is not Minecraft. Somehow.' },
@@ -52,7 +52,7 @@ router.get('/posts', U.asyncRoute(async (req, res) => {
   const channel = U.clean(req.query.channel, 30);
   const tag = U.clean(req.query.tag, 30).toLowerCase().replace(/^#/, '');
   const q = U.clean(req.query.q, 60).toLowerCase();
-  const limit = Math.min(60, Number(req.query.limit) || 40);
+  const limit = Math.max(1, Math.min(60, parseInt(req.query.limit,10) || 40));
 
   let sql = `SELECT p.*, u.username, u.skin, u.role FROM posts p JOIN users u ON u.id = p.user_id
              WHERE p.hidden = 0`;

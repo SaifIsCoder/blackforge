@@ -1,132 +1,147 @@
 'use strict';
 const express = require('express');
-const { all, get, run, tx, setting, paymentMethods, audit, SAFEPAY_SANDBOX, STRIPE_TEST_MODE } = require('../db');
-const { storeFile, hasFile, findFile, sendFile, proofLimit } = require('../files');
-const { SAFEPAY_METHOD, STRIPE_METHOD, checkoutMethods, hostedMethod, fulfillOrder } = require('../order-payment');
-const Safepay = require('../safepay');
+const { all, get, run, tx, audit, STRIPE_TEST_MODE } = require('../db');
+const { hasFile, findFile, sendFile } = require('../files');
+const { STRIPE_METHOD, checkoutMethods, hostedMethod } = require('../order-payment');
+const { createPluginOrder, orderMetadata } = require('../orders');
 const Stripe = require('../stripe');
 const A = require('../auth');
 const U = require('../util');
-const N = require('../notify');
 
 const router = express.Router();
-const sym = async () => await setting('currency_symbol') || '$';
 
-function cartRows(userId) {
-  return all(
-    `SELECT s.* FROM cart_items c JOIN scripts s ON s.id = c.script_id
-     WHERE c.user_id = ? AND s.active = 1 ORDER BY c.added_at`,
-    userId
-  );
+// Price and pending-order membership come from the same database snapshot.
+function cartRows(userId, full=false) {
+  const fields=full?'s.*':'s.id,s.slug,s.title,s.icon,s.platform,s.version,s.price_cents,s.sale_cents,s.sale_ends,s.on_sale,s.file_name';
+  return all(`WITH cart AS (
+    SELECT ${fields},${U.shoppingFields} FROM cart_items ci JOIN scripts s ON s.id=ci.script_id
+    WHERE ci.user_id=? AND s.active=1
+  )
+  SELECT cart.*,oi.price_cents AS saved_price,o.total_cents AS saved_total,
+    (SELECT COUNT(*) FROM order_items WHERE order_id=o.id) AS saved_count
+  FROM cart LEFT JOIN orders o ON o.ref=cart.pending_ref AND o.user_id=?
+    LEFT JOIN order_items oi ON oi.order_id=o.id AND oi.script_id=cart.id
+  ORDER BY cart.id`, ...U.shoppingArgs(userId),userId,userId);
 }
-async function cartPayload(userId) {
-  await U.expireSales();
-  const items = await Promise.all((await cartRows(userId)).map((item) => U.scriptRow(item)));
+
+function matchingOrder(items) {
+  const first=items[0];
+  if(!first?.pending_ref || first.saved_count!==items.length ||
+      first.saved_total!==items.reduce((sum,item)=>sum+U.effectivePrice(item),0)) return null;
+  return items.every(item=>item.pending_ref===first.pending_ref && !item.entitlement &&
+    item.saved_price===U.effectivePrice(item)) ? first.pending_ref : null;
+}
+
+async function cartPayload(req) {
+  const rows=await cartRows(req.user.id,req.query.compact!=='1');
+  const items=req.query.compact==='1'
+    ? rows.map(s=>({id:s.id,slug:s.slug,title:s.title,icon:s.icon,platform:s.platform,version:s.version,
+        price_cents:s.price_cents,price_now:U.effectivePrice(s),on_sale:U.isOnSale(s),pending_ref:s.pending_ref}))
+    : await U.scriptRows(rows);
   const subtotal = items.reduce((a, s) => a + s.price_cents, 0);
   const total = items.reduce((a, s) => a + s.price_now, 0);
-  return { items, subtotal, total, savings: subtotal - total, count: items.length };
+  return { items, subtotal, total, savings: subtotal - total, count: items.length, resume_ref:matchingOrder(rows) };
 }
 
-router.get('/cart', A.requireAuth, U.asyncRoute(async (req, res) => res.json(await cartPayload(req.user.id))));
+router.get('/cart', A.requireAuth, U.asyncRoute(async (req, res) => res.json(await cartPayload(req))));
 
 router.post('/cart', A.requireAuth, U.asyncRoute(async (req, res) => {
-  const s = req.body.slug
-    ? await get('SELECT * FROM scripts WHERE slug = ? AND active = 1', U.clean(req.body.slug, 80))
-    : await get('SELECT * FROM scripts WHERE id = ? AND active = 1', Number(req.body.script_id) || 0);
-  if (!s) return res.status(404).json({ error: 'Script not found.' });
-  if (await U.ownsScript(req.user.id, s.id)) {
-    return res.status(400).json({ error: 'You already own this script - find it in your Library.' });
-  }
-  await run('INSERT INTO cart_items(user_id, script_id) VALUES(?,?) ON CONFLICT DO NOTHING', req.user.id, s.id);
-  res.json(await cartPayload(req.user.id));
+  const uid=req.user.id;
+  const bySlug=!!req.body.slug;
+  const s=await get(`SELECT s.id,s.price_cents,s.sale_cents,s.on_sale,s.sale_ends,${U.shoppingFields}
+    FROM scripts s WHERE s.active=1 AND ${bySlug?'s.slug':'s.id'}=?`,
+    ...U.shoppingArgs(uid),bySlug?U.clean(req.body.slug,80):Number(req.body.script_id)||0);
+  if (!s) return res.status(404).json({ error: 'Plugin not found.' });
+  if (s.owned) return res.status(400).json({error:'You already own this plugin - find it in your Library.'});
+  if (s.entitlement) return res.status(403).json({error:'Access is restricted. Contact support privately.'});
+  if (s.pending_ref) return res.status(409).json({error:'Resume your saved order.',pending_ref:s.pending_ref});
+  if(!U.effectivePrice(s)) return res.status(409).json({error:'Free plugins require an account grant. Contact support.'});
+  await run('INSERT INTO cart_items(user_id, script_id) VALUES(?,?) ON CONFLICT DO NOTHING',uid,s.id);
+  res.json(await cartPayload(req));
 }));
 
 router.delete('/cart/:scriptId', A.requireAuth, U.asyncRoute(async (req, res) => {
   await run('DELETE FROM cart_items WHERE user_id = ? AND script_id = ?', req.user.id, Number(req.params.scriptId) || 0);
-  res.json(await cartPayload(req.user.id));
+  res.json(await cartPayload(req));
 }));
 
 router.delete('/cart', A.requireAuth, U.asyncRoute(async (req, res) => {
   await run('DELETE FROM cart_items WHERE user_id = ?', req.user.id);
-  res.json(await cartPayload(req.user.id));
+  res.json(await cartPayload(req));
 }));
 
 /* ---------- checkout: cart -> order with a payment reference ---------- */
 router.post('/checkout', A.requireAuth, U.asyncRoute(async (req, res) => {
-  const methodId = U.clean(req.body.method, 40);
-  const methods = await checkoutMethods();
-  const method = methods.find((m) => m.id === methodId) || methods[0];
-  if (!method) return res.status(400).json({ error: 'No payment method is configured yet.' });
-  if ([STRIPE_METHOD.id, SAFEPAY_METHOD.id].includes(methodId) && method.id !== methodId) {
-    return res.status(400).json({ error: 'This payment method is disabled.' });
-  }
-
-  await U.expireSales();
+  const [method] = await checkoutMethods();
+  if (!method) return res.status(503).json({error:'Automated checkout unavailable.'});
+  if (req.body.method && req.body.method !== method.id) return res.status(400).json({error:'Unsupported provider.'});
+  const key = req.body.key;
+  if (typeof key !== 'string' || !/^[a-zA-Z0-9_-]{16,80}$/.test(key)) return res.status(400).json({error:'Checkout key required.'});
+  const existing = () => get('SELECT * FROM orders WHERE user_id=? AND checkout_key=?', req.user.id, key);
+  const previous = await existing();
+  if (previous) return res.json({order:await orderPayload(previous),method});
   const items = await cartRows(req.user.id);
-  if (!items.length) return res.status(400).json({ error: 'Your cart is empty.' });
+  if (!items.length) {
+    const retry=await existing();
+    if(retry) return res.json({order:await orderPayload(retry),method});
+    return res.status(400).json({ error: 'Your cart is empty.' });
+  }
+  // A changed cart must be reviewed before the direct hosted redirect.
+  const lines=req.body.lines;
+  if(lines!==undefined && (!Array.isArray(lines) || lines.length!==items.length ||
+      items.some((s,i)=>lines[i]?.id!==s.id || lines[i]?.price!==U.effectivePrice(s)))) {
+    return res.status(409).json({error:'Your cart changed. Review the updated prices before paying.'});
+  }
   const total = items.reduce((sum, item) => sum + U.effectivePrice(item), 0);
+  if (items.some(item=>U.effectivePrice(item)<=0)) return res.status(400).json({error:'Free products require a separate grant.'});
   if (STRIPE_TEST_MODE) {
     if (!Stripe.testConfig()) return res.status(503).json({ error: 'Stripe Test is awaiting merchant configuration.' });
     if (!Number.isSafeInteger(total) || total < Stripe.minimumTotal || total > Stripe.maximumTotal || items.length > 100) {
       return res.status(400).json({ error: 'Stripe requires a total from $0.50 to $999,999.99 and at most 100 items.' });
     }
     const available = await Promise.all(items.map((item) => hasFile('scripts', item.file_name || `${item.slug}.zip`)));
-    if (available.includes(false)) {
+    if (!available.every(Boolean)) {
       return res.status(409).json({ error: 'A file in your cart is unavailable. Remove the item or contact support.' });
     }
   }
 
   const ref = U.makeRef('BF');
-  let tracker;
-  if (SAFEPAY_SANDBOX) {
-    const config = Safepay.sandboxConfig();
-    if (!config) return res.status(503).json({ error: 'Safepay Sandbox is awaiting merchant configuration.' });
-    if (total <= 0) return res.status(400).json({ error: 'Safepay checkout requires a positive total.' });
-    try {
-      tracker = await Safepay.createTracker(config, ref, total);
-    } catch {
-      return res.status(502).json({ error: 'Safepay could not start this payment. Your cart is ready to retry.' });
-    }
-  }
-
   const order = await tx(async () => {
-    await U.expireSales();
+    const retry = await existing();
+    if (retry) return retry;
     const current = await cartRows(req.user.id);
     const prices = new Map(items.map((item) => [item.id, U.effectivePrice(item)]));
-    if (current.length !== items.length || current.some((item) => prices.get(item.id) !== U.effectivePrice(item))) {
+    if (current.length !== items.length || current.some((item) => prices.get(item.id) !== U.effectivePrice(item) || items.find(line=>line.id===item.id)?.file_name!==item.file_name)) {
       return null;
     }
-    const saved = await get(
-      'INSERT INTO orders(ref, user_id, status, total_cents, method) VALUES(?,?,?,?,?) RETURNING *',
-      ref, req.user.id, 'awaiting_payment', total, method.label
-    );
-    const id = saved.id;
-    for (const s of current) {
-      await run('INSERT INTO order_items(order_id, script_id, title, price_cents) VALUES(?,?,?,?)',
-        id, s.id, s.title, U.effectivePrice(s));
+    if (current.some(item=>item.entitlement)) return null;
+    const overlap=current.find(item=>item.pending_ref);
+    if(overlap) {
+      const resume=matchingOrder(current);
+      if(!resume) return {conflict:overlap.pending_ref};
+      return get("SELECT * FROM orders WHERE ref=? AND user_id=? AND status='awaiting_payment'",resume,req.user.id);
     }
-    if (tracker) await run('INSERT INTO safepay_payments(order_id, tracker) VALUES(?,?)', id, tracker);
-    await run('DELETE FROM cart_items WHERE user_id = ?', req.user.id);
+    const saved = await createPluginOrder(ref, req.user.id, method,
+      current.map(item => ({ id: item.id, title: item.title, price: prices.get(item.id) })));
+    await run('UPDATE orders SET checkout_key=? WHERE id=?',key,saved.id);
+    await run('DELETE FROM cart_items WHERE user_id = ? AND script_id IN (SELECT script_id FROM order_items WHERE order_id=?)', req.user.id,saved.id);
+    await audit(req.user, 'order.created', saved.ref, { total: saved.total_cents });
     return saved;
   });
 
   if (!order) return res.status(409).json({ error: 'Your cart or prices changed. Refresh the cart and try again.' });
-  await audit(req.user, 'order.created', order.ref, { total: order.total_cents });
+  if (order.conflict) return res.status(409).json({pending_ref:order.conflict,error:'Review the saved order or remove its plugins from this cart.'});
   res.json({ order: await orderPayload(order), method });
 }));
 
 async function orderPayload(o) {
-  const items = await all(
-    `SELECT oi.title, oi.price_cents, s.slug, s.icon, s.id AS script_id
-     FROM order_items oi JOIN scripts s ON s.id = oi.script_id WHERE oi.order_id = ?`,
-    o.id
-  );
+  const items=await require('../orders').orderLines(o);
+  const project=o.order_type==='custom'?await get('SELECT payment_deadline,state FROM custom_orders WHERE order_id=?',o.id):null;
   return {
-    ref: o.ref, status: o.status, total_cents: o.total_cents, method: o.method,
+    ...orderMetadata(o), project, ref: o.ref, status: o.status, total_cents: o.total_cents, method: o.method,
     txn_ref: o.txn_ref, note: o.note, admin_note: o.admin_note, hosted_provider: hostedMethod(o)?.id || null,
     created_at: o.created_at, claimed_at: o.claimed_at, verified_at: o.verified_at,
     has_proof: !!o.proof_file, items,
-    window_hours: Number(await setting('payment_window_hours')) || 24,
   };
 }
 
@@ -147,17 +162,29 @@ router.get('/orders/:ref', A.requireAuth, U.asyncRoute(async (req, res) => {
     }
     return res.json({ order, method: provider });
   }
-  const methods = await paymentMethods();
-  const method = methods.find((m) => m.label === o.method) || methods[0] || null;
-  res.json({ order: await orderPayload(o), method, methods });
+  res.json({order:await orderPayload(o),method:null});
+}));
+
+router.post('/orders/:ref/cancel', A.requireAuth, U.asyncRoute(async (req,res) => {
+  const cancelled = await tx(() => get(`UPDATE orders SET status='cancelled',payment_status='cancelled',fulfillment_status='cancelled'
+    WHERE user_id=? AND ref=? AND payment_provider='stripe' AND order_type='plugin' AND status='awaiting_payment'
+    AND NOT EXISTS (SELECT 1 FROM stripe_checkout_attempts a WHERE a.order_id=orders.id AND a.state NOT IN ('expired','failed'))
+    RETURNING ref`,req.user.id,req.params.ref));
+  if (!cancelled) return res.status(409).json({error:'Only unopened or expired plugin orders can be cancelled.'});
+  await audit(req.user,'order.cancelled',cancelled.ref);
+  res.json({ok:true});
 }));
 
 router.post('/orders/:ref/stripe-checkout', A.requireAuth, U.asyncRoute(async (req, res) => {
   if (!STRIPE_TEST_MODE) return res.sendStatus(404);
   const order = await get('SELECT * FROM orders WHERE ref = ? AND user_id = ?', req.params.ref, req.user.id);
-  if (!order || hostedMethod(order) !== STRIPE_METHOD) return res.sendStatus(404);
+  if (!order || order.payment_environment!=='test' || hostedMethod(order) !== STRIPE_METHOD) return res.sendStatus(404);
   res.set('Cache-Control', 'no-store');
   if (order.status !== 'awaiting_payment') return res.json({ order: await orderPayload(order) });
+  if (order.order_type==='custom' && req.body?.confirmOnly!==true) {
+    const job=await get('SELECT payment_deadline FROM custom_orders WHERE order_id=?',order.id);
+    if (!job || job.payment_deadline<=Date.now()) return res.status(409).json({error:'Payment window closed. Contact support.'});
+  }
   const config = Stripe.testConfig();
   if (!config) return res.status(503).json({ error: 'Stripe Test is awaiting merchant configuration.' });
   try {
@@ -178,6 +205,7 @@ router.post('/orders/:ref/stripe-checkout', A.requireAuth, U.asyncRoute(async (r
     await audit(null, 'order.stripe_checkout_failed', order.ref, diagnostic).catch(() => {
       console.error('[stripe checkout] Could not save the failure to the order audit log.');
     });
+    if (['window_closed','order_closed'].includes(error.code)) return res.status(409).json({error:error.message});
     if (['StripeAuthenticationError', 'StripePermissionError'].includes(error.type)) {
       return res.status(503).json({ error: 'The Stripe Test key is invalid or lacks checkout permissions.' });
     }
@@ -197,125 +225,8 @@ router.post('/payments/stripe/webhook', U.asyncRoute(async (req, res) => {
   if (!secret) return res.sendStatus(503);
   const event = Stripe.parseEvent(req.body, req.get('stripe-signature'), secret);
   if (!event) return res.sendStatus(400);
-  await Stripe.applyEvent(event);
-  res.sendStatus(204);
-}));
-
-router.post('/orders/:ref/safepay-checkout', A.requireAuth, U.asyncRoute(async (req, res) => {
-  if (!SAFEPAY_SANDBOX) return res.status(404).json({ error: 'Not found.' });
-  const order = await get(
-    'SELECT o.*, p.tracker FROM orders o JOIN safepay_payments p ON p.order_id = o.id WHERE o.ref = ? AND o.user_id = ?',
-    req.params.ref, req.user.id
-  );
-  if (!order) return res.status(404).json({ error: 'Order not found.' });
-  if (order.status !== 'awaiting_payment') return res.json({ order: await orderPayload(order) });
-  const config = Safepay.sandboxConfig();
-  if (!config) return res.status(503).json({ error: 'Safepay Sandbox is awaiting merchant configuration.' });
-  let url;
-  try {
-    url = await Safepay.checkoutUrl(config, order.ref, order.tracker);
-  } catch {
-    return res.status(502).json({ error: 'Safepay could not open checkout. Please try again.' });
-  }
-  const current = await get('SELECT * FROM orders WHERE id = ?', order.id);
-  res.set('Cache-Control', 'no-store');
-  res.json(current.status === 'awaiting_payment' ? { url } : { order: await orderPayload(current) });
-}));
-
-router.post('/payments/safepay/webhook', U.asyncRoute(async (req, res) => {
-  if (!SAFEPAY_SANDBOX) return res.sendStatus(404);
-  const secret = process.env.SAFEPAY_WEBHOOK_SECRET;
-  if (!secret) return res.sendStatus(503);
-  if (!Safepay.validWebhook(req.body, req.get('x-sfpy-signature'), secret)) return res.sendStatus(403);
-
-  const { tracker, state, metadata } = req.body.data;
-  if (state !== 'TRACKER_ENDED' || typeof tracker !== 'string') return res.sendStatus(204);
-  // The authenticated session creation bound this tracker to Blackforge's PKR total.
-  const order = await get(
-    'SELECT o.* FROM orders o JOIN safepay_payments p ON p.order_id = o.id WHERE p.tracker = ?',
-    tracker
-  );
-  if (!order || order.status !== 'awaiting_payment') return res.sendStatus(204);
-  if (metadata?.order_id != null && String(metadata.order_id) !== order.ref) return res.sendStatus(400);
-
-  const items = await fulfillOrder(order, { transactionRef: tracker });
-  if (items) await audit(null, 'order.safepay_paid', order.ref, { items: items.length });
-  res.sendStatus(204);
-}));
-
-/* ---------- "I have paid" -> queue for admin verification + fan out alerts ---------- */
-router.post('/orders/:ref/claim', A.requireAuth, U.asyncRoute(async (req, res) => {
-  const o = await get('SELECT * FROM orders WHERE ref = ? AND user_id = ?', req.params.ref, req.user.id);
-  if (!o) return res.status(404).json({ error: 'Order not found.' });
-  if (hostedMethod(o)) return res.status(400).json({ error: 'The payment provider confirms this payment automatically.' });
-  if (o.status === 'paid') return res.status(400).json({ error: 'This order is already unlocked.' });
-  if (o.status === 'awaiting_verification') return res.json({ order: await orderPayload(o) });
-
-  const txn = U.clean(req.body.txn_ref, 80);
-  const note = U.clean(req.body.note, 500);
-  let proofFile = '';
-
-  if (req.body.proof) {
-    const m = /^data:(image\/(png|jpe?g|webp|gif)|application\/pdf);base64,/.exec(String(req.body.proof));
-    if (!m) return res.status(400).json({ error: 'Proof must be a PNG, JPG, WEBP, GIF or PDF.' });
-    const b64 = String(req.body.proof).slice(m[0].length);
-    const buf = Buffer.from(b64, 'base64');
-    if (buf.length > proofLimit * 1024 * 1024) return res.status(413).json({ error: `Proof file must be under ${proofLimit} MB.` });
-    const ext = m[1] === 'application/pdf' ? 'pdf' : m[1].split('/')[1].replace('jpeg', 'jpg');
-    proofFile = await storeFile('proofs', `${o.ref}.${ext}`, buf, m[1]);
-  }
-
-  const update = await run(
-    `UPDATE orders SET status = 'awaiting_verification', txn_ref = ?, note = ?, proof_file = ?, claimed_at = datetime('now')
-     WHERE id = ? AND status = ?`,
-    txn, note, proofFile, o.id, o.status
-  );
-  if (!update.changes) return res.status(409).json({ error: 'The order status changed. Reload the order to continue.' });
-  const fresh = await get('SELECT * FROM orders WHERE id = ?', o.id);
-  const items = (await all('SELECT title FROM order_items WHERE order_id = ?', o.id)).map((i) => '  - ' + i.title);
-  const hours = Number(await setting('payment_window_hours')) || 24;
-
-  await N.notifyUser(req.user.id, 'order',
-    'Payment reported - ' + fresh.ref,
-    `We have your payment report. An admin will unlock your files within ${hours} hours.`,
-    '/account.html#orders');
-
-  const body = [
-    `NEW PAYMENT TO VERIFY  -  ${fresh.ref}`,
-    '',
-    `Customer : ${req.user.username} <${req.user.email}>`,
-    `Amount   : ${await sym()}${(fresh.total_cents / 100).toFixed(2)}`,
-    `Method   : ${fresh.method}`,
-    `Txn ref  : ${txn || '(not supplied)'}`,
-    `Proof    : ${proofFile ? 'attached in dashboard' : 'none'}`,
-    `Note     : ${note || '-'}`,
-    '',
-    'Scripts to unlock:',
-    ...items,
-    '',
-    `Unlock within ${hours}h from the admin dashboard -> Orders.`,
-  ].join('\n');
-
-  const fanout = await N.alertAdmins(`[BlockForge] Verify payment ${fresh.ref}`, body, '/account.html');
-  await audit(req.user, 'order.claimed', fresh.ref, { txn, fanout });
-
-  res.json({
-    order: await orderPayload(fresh),
-    message: `Payment received. Your scripts will be unlocked within ${hours} hours.`,
-    notified: fanout,
-  });
-}));
-
-router.post('/orders/:ref/cancel', A.requireAuth, U.asyncRoute(async (req, res) => {
-  const o = await get('SELECT * FROM orders WHERE ref = ? AND user_id = ?', req.params.ref, req.user.id);
-  if (!o) return res.status(404).json({ error: 'Order not found.' });
-  if (hostedMethod(o)) return res.status(400).json({ error: 'Leave the hosted checkout to stop payment.' });
-  if (o.status !== 'awaiting_payment') {
-    return res.status(400).json({ error: 'Only unpaid orders can be cancelled.' });
-  }
-  const update = await run("UPDATE orders SET status = 'cancelled' WHERE id = ? AND status = 'awaiting_payment'", o.id);
-  if (!update.changes) return res.status(409).json({ error: 'The order status changed. Reload the order to continue.' });
-  res.json({ ok: true });
+  const result = await require('../settlement').record(event);
+  res.sendStatus(result === 'retry' ? 503 : 204);
 }));
 
 /* ---------- library + gated downloads ---------- */
@@ -326,7 +237,7 @@ router.get('/library', A.requireAuth, U.asyncRoute(async (req, res) => {
     req.user.id
   )).map(async (s) => ({
     ...await U.scriptRow(s),
-    locked: !!s.locked,
+    locked: !!s.locked || !await U.ownsScript(req.user.id, s.id),
     granted_at: s.granted_at,
     source: s.source,
     reviewed: !!await get('SELECT 1 FROM reviews WHERE user_id = ? AND script_id = ?', req.user.id, s.id),
@@ -336,10 +247,10 @@ router.get('/library', A.requireAuth, U.asyncRoute(async (req, res) => {
 
 router.get('/download/:slug', A.requireAuth, U.asyncRoute(async (req, res) => {
   const s = await get('SELECT * FROM scripts WHERE slug = ?', req.params.slug);
-  if (!s) return res.status(404).json({ error: 'Script not found.' });
+  if (!s) return res.status(404).json({ error: 'Plugin not found.' });
   const ent = await get('SELECT * FROM entitlements WHERE user_id = ? AND script_id = ?', req.user.id, s.id);
-  if (!ent) return res.status(403).json({ error: 'You do not own this script.' });
-  if (ent.locked) return res.status(403).json({ error: 'An admin has locked this script for your account.' });
+  if (ent?.locked) return res.status(403).json({ error: 'An admin has locked this plugin for your account.' });
+  if (!ent || !await require('../settlement').accessible(ent)) return res.status(403).json({ error: 'You do not own this plugin.' });
 
   const key = s.file_name || `${s.slug}.zip`;
   const file = await findFile('scripts', key);

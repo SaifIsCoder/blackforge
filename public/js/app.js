@@ -35,7 +35,7 @@
     return then.toLocaleDateString();
   }
 
-  const tex = (name) => `/assets/tex/${name || 'stone'}.svg`;
+  const tex = (name) => `/assets/tex/${/^[a-z0-9_-]+$/i.test(name||'') ? name : 'stone'}.svg`;
 
   /* ---------------- pixel avatars ---------------- */
   const FACES = {
@@ -54,7 +54,7 @@
   };
   const faceCache = {};
   function avatarUrl(skin) {
-    const key = FACES[skin] ? skin : 'steve';
+    const key = Object.hasOwn(FACES,skin) ? skin : 'steve';
     if (faceCache[key]) return faceCache[key];
     const { map, pal } = FACES[key];
     let rects = '';
@@ -147,15 +147,15 @@
     if (State.config) return State.config;
     try {
       State.config = await api('/api/config');
-      SYM = State.config.currency_symbol || '$';
-    } catch { State.config = { site_name: 'BlockForge', currency_symbol: '$', payment_window_hours: 24 }; }
+      SYM = esc(State.config.currency_symbol || '$');
+    } catch { State.config = { site_name: 'BlockForge', currency_symbol: '$' }; }
     return State.config;
   }
 
   /* ---------------- chrome ---------------- */
   const NAV = [
     { href: '/', label: 'Home', icon: 'grass_top' },
-    { href: '/scripts.html', label: 'Shop', icon: 'diamond' },
+    { href: '/plugins.html', label: 'Plugins', icon: 'diamond' },
     { href: '/sales.html', label: 'Sales', icon: 'gold' },
     { href: '/community.html', label: 'Community', icon: 'emerald' },
     { href: '/custom.html', label: 'Custom', icon: 'redstone' },
@@ -163,9 +163,8 @@
     { href: '/account.html', label: 'Account', icon: 'lapis', badge: 'unread' },
   ];
 
-  function renderChrome() {
+  function mountChrome() {
     const here = location.pathname.replace(/index\.html$/, '') || '/';
-    const cfg = State.config || {};
     const head = document.getElementById('site-header');
     if (head) {
       head.innerHTML = `
@@ -174,19 +173,17 @@
             <a class="brand" href="/">
               <span class="mark"></span>
               <span>
-                <span class="name">${esc(cfg.site_name || 'BlockForge')}</span>
-                <span class="sub">${esc(cfg.site_tagline || '')}</span>
+                <span class="name"><span data-site-name>BlockForge</span></span>
+                <span class="sub"><span data-site-tagline></span></span>
               </span>
             </a>
             <span class="grow"></span>
-            <button class="btn ghost sm nav-toggle" id="navToggle" aria-expanded="false">Menu</button>
+            <button class="btn ghost sm nav-toggle" id="navToggle" aria-controls="hotbar" aria-expanded="false">Menu</button>
             <nav class="hotbar" id="hotbar" aria-label="Main">
               ${NAV.map((n) => {
                 const active = here === n.href || (n.href !== '/' && here.startsWith(n.href.replace('.html', '')));
-                const count = n.badge === 'cart' ? State.cart : n.badge === 'unread' ? State.unread : 0;
                 return `<a href="${n.href}" class="${active ? 'active' : ''}">
                   <img src="${tex(n.icon)}" alt="">${n.label}
-                  ${count ? `<span class="badge">${count > 99 ? '99+' : count}</span>` : ''}
                 </a>`;
               }).join('')}
             </nav>
@@ -208,14 +205,14 @@
           <div class="wrap">
             <div class="foot-cols">
               <div>
-                <h4 class="pixel">${esc(cfg.site_name || 'BlockForge')}</h4>
-                <p>${esc(cfg.site_tagline || '')}</p>
-                <p class="muted" style="font-size:14px">Every order is checked and delivered by a person, usually far quicker than the ${cfg.payment_window_hours || 24}-hour promise.</p>
+                <h4 class="pixel"><span data-site-name>BlockForge</span></h4>
+                <p><span data-site-tagline></span></p>
+                <p class="muted" style="font-size:14px">Hosted payments and automatic library access.</p>
               </div>
               <div>
                 <h4 class="pixel">Shop</h4>
                 <ul>
-                  <li><a href="/scripts.html">All scripts</a></li>
+                  <li><a href="/plugins.html">All plugins</a></li>
                   <li><a href="/sales.html">On sale</a></li>
                   <li><a href="/custom.html">Custom work</a></li>
                   <li><a href="/cart.html">Your cart</a></li>
@@ -225,7 +222,7 @@
                 <h4 class="pixel">Community</h4>
                 <ul>
                   <li><a href="/community.html">Forum</a></li>
-                  <li><a href="/community.html?channel=script-help">Script help</a></li>
+                  <li><a href="/community.html?channel=script-help">Plugin help</a></li>
                   <li><a href="/community.html?channel=showcase">Showcase</a></li>
                   <li><a href="/community.html?channel=bug-reports">Bug reports</a></li>
                 </ul>
@@ -242,11 +239,32 @@
             </div>
             <hr class="mc">
             <div class="spread" style="font-size:14px">
-              <span>&copy; ${new Date().getFullYear()} ${esc(cfg.site_name || 'BlockForge')}. Not affiliated with Mojang or Microsoft.</span>
+              <span>&copy; ${new Date().getFullYear()} <span data-site-name>BlockForge</span>. Not affiliated with Mojang or Microsoft.</span>
               <span>Built for server owners who would rather not write Java at 2am.</span>
             </div>
           </div>
         </footer>`;
+    }
+  }
+
+  // Keep links, keyboard focus and mobile menu state intact across session updates.
+  function renderChrome() {
+    for (const { href, badge } of NAV) {
+      if (!badge) continue;
+      const link = document.querySelector(`#hotbar a[href="${href}"]`);
+      if (!link) continue;
+      const count = State[badge];
+      let marker = link.querySelector('.badge');
+      if (!count) {
+        marker?.remove();
+        continue;
+      }
+      if (!marker) {
+        marker = document.createElement('span');
+        marker.className = 'badge';
+        link.append(marker);
+      }
+      marker.textContent = count > 99 ? '99+' : count;
     }
   }
 
@@ -257,18 +275,24 @@
     setTimeout(() => { location.href = '/account.html?next=' + back; }, 700);
   }
 
+  const orderUrl = ref => '/order.html?ref='+encodeURIComponent(ref);
+  async function openStripe(ref) {
+    const result=await api('/api/orders/'+encodeURIComponent(ref)+'/stripe-checkout',{method:'POST',body:{}});
+    location.assign(result.url || orderUrl(ref));
+  }
+
   async function addToCart(slug, btn) {
     if (!State.user) return requireLogin('Create an account to start a cart.');
     if (btn) { btn.disabled = true; btn.dataset.old = btn.textContent; btn.textContent = 'Adding'; }
     try {
-      const c = await api('/api/cart', { method: 'POST', body: { slug } });
+      const c = await api('/api/cart?compact=1', { method: 'POST', body: { slug } });
       State.cart = c.count;
-      document.querySelectorAll('.hotbar a[href="/cart.html"] .badge').forEach((b) => b.remove());
       renderChrome();
       toast('Added to cart.');
-      if (btn) { btn.textContent = 'In cart'; btn.classList.add('ghost'); }
+      if (btn) btn.outerHTML='<a class="btn sm ghost" href="/cart.html">Go to cart</a>';
       return c;
     } catch (e) {
+      if(e.data?.pending_ref) return location.assign(orderUrl(e.data.pending_ref));
       toast(e.message, 'err');
       if (btn) { btn.disabled = false; btn.textContent = btn.dataset.old || 'Add to cart'; }
     }
@@ -284,10 +308,11 @@
     const legendary = s.rarity === 'legendary' || s.rarity === 'epic';
     return `
       <article class="card ${s.featured ? 'featured' : ''} ${s.on_sale ? 'sale' : ''}" data-off="-${s.discount_pct}%">
+        ${s.images?.length ? `<a href="/plugin.html?s=${encodeURIComponent(s.slug)}"><img class="plugin-cover" loading="lazy" src="/api/media/${s.images[0].id}" alt="${esc(s.images[0].alt)}"></a>` : ''}
         <div class="card-head">
           <span class="slot ${legendary ? 'glint' : ''}"><img src="${tex(s.icon)}" alt=""></span>
           <div style="min-width:0">
-            <a class="title" href="/script.html?s=${encodeURIComponent(s.slug)}">${esc(s.title)}</a>
+            <a class="title" href="/plugin.html?s=${encodeURIComponent(s.slug)}">${esc(s.title)}</a>
             <span class="rarity-badge rarity-${s.rarity}">${s.rarity.toUpperCase()}</span>
           </div>
         </div>
@@ -303,6 +328,10 @@
           ${priceHtml(s)}
           ${s.owned
             ? `<a class="btn sm ghost" href="/account.html#library">In library</a>`
+            : s.locked_for_you ? '<span class="pill red">Restricted</span>'
+            : s.pending_ref ? `<a class="btn gold sm" href="${orderUrl(s.pending_ref)}">Resume payment</a>`
+            : s.in_cart ? '<a class="btn sm ghost" href="/cart.html">Go to cart</a>'
+            : !s.price_now ? '<span class="pill grey">By grant</span>'
             : `<button class="btn emerald sm" data-add="${esc(s.slug)}">Add to cart</button>`}
         </div>
       </article>`;
@@ -318,20 +347,32 @@
 
   /* ---------------- boot ---------------- */
   async function boot() {
-    await loadConfig();
-    await loadSession();
-    renderChrome();
-    document.title = (document.title || '').replace('%SITE%', State.config.site_name || 'BlockForge');
+    await Promise.all([
+      loadConfig().then(cfg => {
+        const name = cfg.site_name || 'BlockForge';
+        document.querySelectorAll('[data-site-name]').forEach(el => el.textContent = name);
+        document.querySelectorAll('[data-site-tagline]').forEach(el => el.textContent = cfg.site_tagline || '');
+        document.title = document.title.replace('%SITE%', () => name);
+      }),
+      loadSession().then(renderChrome),
+    ]);
     document.dispatchEvent(new CustomEvent('bf:ready', { detail: State }));
   }
 
   window.BF = {
     api, esc, money, timeAgo, tex, avatar, avatarUrl, hearts, toast, modal, confirmBox,
-    State, loadSession, loadConfig, renderChrome, requireLogin, addToCart,
+    State, loadSession, loadConfig, renderChrome, requireLogin, addToCart, orderUrl, openStripe,
     scriptCard, wireCards, priceHtml, boot,
     get sym() { return SYM; },
   };
 
+  // Returning from hosted checkout can restore disabled controls and stale ownership.
+  window.addEventListener('pageshow',event=>{
+    if(event.persisted && ['/cart.html','/order.html','/plugins.html','/plugin.html','/scripts.html','/script.html','/sales.html'].includes(location.pathname)) location.reload();
+  });
+
+  // Storefront pages load this script after the header and footer containers.
+  mountChrome();
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();
 })();
