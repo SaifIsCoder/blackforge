@@ -2,20 +2,20 @@
   "name": "blockforge",
   "version": "1.0.0",
   "private": true,
-  "description": "BlockForge - Minecraft script marketplace",
+  "description": "BlockForge - Minecraft plugin marketplace",
   "type": "commonjs",
   "main": "server.js",
   "engines": {
-    "node": ">=22.5.0"
+    "node": ">=22.5.0 <25"
   },
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
     "seed": "node src/seed.js",
     "setup:admin": "node tools/setup-admin.js",
-    "reset": "node src/seed.js --reset",
     "textures": "node tools/gen-textures.js",
-    "smoke": "node tools/smoke.js"
+    "test": "node tools/test-phase1.js",
+    "smoke": "node tools/test-phase1.js"
   },
   "dependencies": {
     "@libsql/client": "^0.18.0",
@@ -23,8 +23,18 @@
     "@supabase/supabase-js": "^2.120.0",
     "@vercel/blob": "^2.9.0",
     "express": "^4.21.2",
-    "nodemailer": "^6.9.16",
+    "nodemailer": "^10.6.6",
     "pg": "^8.23.1",
-    "stripe": "^23.3.0"
+    "sharp": "^0.35.6",
+    "stripe": "^23.3.0",
+    "yauzl": "^3.4.0"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.0"
+  },
+  "overrides": {
+    "@vercel/cli-config": {
+      "zod": "4.6.6"
+    }
   }
 }

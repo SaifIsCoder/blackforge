@@ -1,3 +1,4 @@
+if(process.env.NODE_ENV!=='test'||!process.env.BASE?.startsWith('http://127.0.0.1:')||!require('node:path').basename(process.cwd()).startsWith('blockforge-test-')) throw new Error('Use npm test');
 /* End-to-end smoke test against a running server. */
 const BASE = process.env.BASE || 'http://localhost:3000';
 const ADMIN = process.env.ADMIN_PANEL_PATH || '/vault-7f3a91';
@@ -56,11 +57,13 @@ function check(label, cond, extra) {
   r = await call('cust', '/api/cart', { method: 'POST', body: { slug: first.slug } });
   check('add to cart', r.status === 200 && r.data.count === 1, r.data);
 
-  r = await call('cust', '/api/checkout', { method: 'POST', body: { method: 'easypaisa' } });
+  const checkout={method:'POST',body:{method:'stripe',key:crypto.randomUUID(),total_cents:1}};
+  r = await call('cust','/api/checkout',checkout);
   check('checkout creates order', r.status === 200 && /^BF-/.test(r.data.order.ref), r.data);
   const ref = r.data.order.ref;
-  check('checkout returns payment details', !!(r.data.method && r.data.method.fields.length), r.data.method);
-
+  check('trusted totals',r.data.order.total_cents===first.price_now);
+  check('checkout retry returns same order',(await call('cust','/api/checkout',checkout)).data.order.ref===ref);
+  check('hosted only', r.data.order.payment_provider==='stripe');
   r = await call('cust', '/api/cart');
   check('cart emptied after checkout', r.data.count === 0, r.data);
 
@@ -68,9 +71,7 @@ function check(label, cond, extra) {
   check('download blocked before payment', r.status === 403, r.data);
 
   r = await call('cust', `/api/orders/${ref}/claim`, { method: 'POST', body: { txn_ref: 'TXN-SMOKE-1', note: 'automated test' } });
-  check('claim payment', r.status === 200 && r.data.order.status === 'awaiting_verification', r.data);
-  check('claim mentions the 24h window', /24/.test(r.data.message || ''), r.data.message);
-  check('admins were alerted', r.data.notified && r.data.notified.emails >= 1, r.data.notified);
+  check('claims disabled',r.status===404);
 
   /* ---- admin is hidden ---- */
   r = await call('x', '/api/auth/login', { method: 'POST', body: { identifier: 'Notch_Admin', password: 'ForgeMaster#2024' } });
@@ -90,11 +91,13 @@ function check(label, cond, extra) {
   check('primary admin signs in', r.status === 200 && r.data.admin.is_primary === true, r.data);
 
   r = await call('adm', ADMIN + '/api/overview');
-  check('overview shows the pending order', r.status === 200 && r.data.pending_orders >= 1, r.data);
-
-  r = await call('adm', ADMIN + `/api/orders/${ref}/verify`, { method: 'POST', body: {} });
-  check('admin verifies the order', r.status === 200, r.data);
-
+  check('reports grouped',Array.isArray(r.data.revenue));
+  check('verification disabled',(await call('adm',ADMIN+'/api/orders/'+ref+'/verify',{method:'POST',body:{}})).status===404);
+  const {db,get}=require('../src/db');
+  const o=await get('SELECT * FROM orders WHERE ref=?',ref);
+  const fixture=await require('./fixture')(BASE,o);
+  check('Stripe callback',(await fixture.send())===204);
+  await db.close();
   r = await call('cust', '/api/library');
   check('script lands in the library', r.status === 200 && r.data.items.some((i) => i.slug === first.slug), r.data);
 

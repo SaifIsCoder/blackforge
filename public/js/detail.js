@@ -3,15 +3,15 @@ document.addEventListener('bf:ready', async () => {
   const slug = new URLSearchParams(location.search).get('s');
   const root = document.getElementById('root');
 
-  if (!slug) { root.innerHTML = '<div class="notice err">No script selected.</div>'; return; }
+  if (!slug) { root.innerHTML = '<div class="notice err">No plugin selected.</div>'; return; }
 
   let s;
   try {
-    ({ script: s } = await api('/api/scripts/' + encodeURIComponent(slug)));
+    ({ script: s } = await api('/api/plugins/' + encodeURIComponent(slug)));
   } catch (e) {
     root.innerHTML = `<div class="panel empty">
       <span class="slot"><img src="/assets/tex/bedrock.svg" alt=""></span>
-      <h2>${esc(e.message)}</h2><a class="btn emerald" href="/scripts.html">Back to the shop</a></div>`;
+      <h2>${esc(e.message)}</h2><a class="btn emerald" href="/plugins.html">Back to the shop</a></div>`;
     return;
   }
 
@@ -20,8 +20,8 @@ document.addEventListener('bf:ready', async () => {
 
   root.innerHTML = `
     <nav class="row tight" style="margin-bottom:18px;font-size:14.5px">
-      <a href="/scripts.html">Shop</a><span class="muted">/</span>
-      <a href="/scripts.html?category=${encodeURIComponent(s.category)}">${esc(s.category)}</a><span class="muted">/</span>
+      <a href="/plugins.html">Shop</a><span class="muted">/</span>
+      <a href="/plugins.html?category=${encodeURIComponent(s.category)}">${esc(s.category)}</a><span class="muted">/</span>
       <span class="muted">${esc(s.title)}</span>
     </nav>
 
@@ -48,6 +48,7 @@ document.addEventListener('bf:ready', async () => {
         </section>
 
         <section class="panel">
+          ${s.images?.length?`<div class="gallery">${s.images.map(i=>`<a href="/api/media/${i.id}" target="_blank" rel="noopener"><img class="plugin-cover" src="/api/media/${i.id}" alt="${esc(i.alt)}"></a>`).join('')}</div>`:''}
           <h2 class="panel-title">What it does</h2>
           <div class="prose">${paras}</div>
         </section>
@@ -123,14 +124,14 @@ document.addEventListener('bf:ready', async () => {
             <li><span>Unlimited servers</span><b class="rarity-common">yes</b></li>
             <li><span>Human support</span><b class="rarity-common">yes</b></li>
           </ul>
-          <p class="muted" style="margin:14px 0 0;font-size:14.5px">Payments are checked by a person and unlocked within 24 hours. Usually much sooner.</p>
+          <p class="muted" style="margin:14px 0 0;font-size:14.5px">Downloads unlock after payment confirmation.</p>
         </div>
       </aside>
     </div>
 
     ${s.related.length ? `
     <section class="section" style="padding-bottom:0">
-      <div class="section-head"><h2 style="margin:0">More ${esc(s.category)} scripts</h2></div>
+      <div class="section-head"><h2 style="margin:0">More ${esc(s.category)} plugins</h2></div>
       <div class="grid cards">${s.related.map(scriptCard).join('')}</div>
     </section>` : ''}`;
 
@@ -138,11 +139,20 @@ document.addEventListener('bf:ready', async () => {
   function renderBuy() {
     const el = document.getElementById('buyArea');
     if (s.locked_for_you) {
-      el.innerHTML = `<div class="notice err">An admin has locked this script for your account. Contact support to resolve it.</div>`;
+      el.innerHTML = `<div class="notice err">Access is restricted. Contact support privately.</div>`;
       return;
     }
     if (s.owned) {
       el.innerHTML = `<a class="btn emerald block" href="/account.html#library">Open in your library</a>`;
+      return;
+    }
+    if(s.pending_ref) {
+      el.innerHTML=`<a class="btn gold block" href="${BF.orderUrl(s.pending_ref)}">Resume payment</a>
+        <p class="muted">Review the items and saved price before paying.</p>`;
+      return;
+    }
+    if(!s.price_now) {
+      el.innerHTML='<p class="notice">This plugin is available by account grant. Contact support for access.</p>';
       return;
     }
     if (s.in_cart) {
@@ -173,7 +183,7 @@ document.addEventListener('bf:ready', async () => {
           <button class="btn emerald sm" id="rs">Post review</button></div>`);
       m.el.querySelector('#rs').onclick = async () => {
         try {
-          await api(`/api/scripts/${encodeURIComponent(s.slug)}/reviews`, {
+          await api(`/api/plugins/${encodeURIComponent(s.slug)}/reviews`, {
             method: 'POST',
             body: { rating: Number(m.el.querySelector('#rv').value), body: m.el.querySelector('#rb').value },
           });

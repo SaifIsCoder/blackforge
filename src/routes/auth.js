@@ -20,6 +20,7 @@ router.post('/register', asyncRoute(async (req, res) => {
   if (!EMAIL_RE.test(email)) return res.status(400).json({ error: 'That email does not look right.' });
   if (password.length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters.' });
 
+  if (!await A.throttle('register:' + req.ip, 10, 300000)) return res.sendStatus(429);
   const skins = ['steve', 'alex', 'creeper', 'enderman', 'zombie', 'skeleton'];
   const hash = A.hashPassword(password);
   const { user, error } = await tx(async () => {
@@ -34,7 +35,7 @@ router.post('/register', asyncRoute(async (req, res) => {
       username, email, hash, 'customer', skins[Math.floor(Math.random() * skins.length)]
     );
     await run('INSERT INTO notifications(user_id, kind, title, body, link) VALUES(?,?,?,?,?)',
-      created.id, 'welcome', 'Welcome to BlockForge', 'Your account is ready. Browse the shop to get started.', '/scripts.html');
+      created.id, 'welcome', 'Welcome to BlockForge', 'Your account is ready. Browse the shop to get started.', '/plugins.html');
     return { user: created };
   });
   if (error) return res.status(409).json({ error });
@@ -72,9 +73,11 @@ router.post('/logout', asyncRoute(async (req, res) => {
 
 router.get('/me', asyncRoute(async (req, res) => {
   if (!req.user) return res.json({ user: null, admin: null });
-  const cart = (await get('SELECT COUNT(*) n FROM cart_items WHERE user_id = ?', req.user.id)).n;
-  const unread = (await get('SELECT COUNT(*) n FROM notifications WHERE user_id = ? AND seen = 0', req.user.id)).n;
-  const owned = (await get('SELECT COUNT(*) n FROM entitlements WHERE user_id = ? AND locked = 0', req.user.id)).n;
+  const {cart,unread,owned}=await get(`SELECT
+    (SELECT COUNT(*) FROM cart_items c JOIN scripts s ON s.id=c.script_id WHERE c.user_id=? AND s.active=1) AS cart,
+    (SELECT COUNT(*) FROM notifications WHERE user_id=? AND seen=0) AS unread,
+    (SELECT COUNT(*) FROM entitlements e WHERE e.user_id=? AND ${require('../settlement').validEntitlement}) AS owned`,
+    req.user.id,req.user.id,req.user.id);
   res.json({
     user: A.publicUser(req.user),
     admin: req.admin ? { username: req.admin.username, is_primary: !!req.admin.is_primary } : null,
@@ -86,20 +89,23 @@ router.patch('/me', A.requireAuth, asyncRoute(async (req, res) => {
   const bio = clean(req.body.bio, 280);
   const skin = clean(req.body.skin, 20);
   const whatsapp = clean(req.body.whatsapp, 24);
-  await run('UPDATE users SET bio = ?, skin = ?, whatsapp = ? WHERE id = ?', bio, skin, whatsapp, req.user.id);
-
-  if (req.body.new_password) {
-    if (!A.verifyPassword(String(req.body.current_password || ''), req.user.pass_hash)) {
-      return res.status(400).json({ error: 'Current password is incorrect.' });
-    }
-    if (String(req.body.new_password).length < 8) {
-      return res.status(400).json({ error: 'New password must be at least 8 characters.' });
-    }
-    await run('UPDATE users SET pass_hash = ? WHERE id = ?', A.hashPassword(req.body.new_password), req.user.id);
-    await run('DELETE FROM sessions WHERE user_id = ? AND scope = ?', req.user.id, 'customer');
-    const fresh = await get('SELECT * FROM users WHERE id = ?', req.user.id);
-    await A.createSession(res, fresh, 'customer');
+  const password = req.body.new_password;
+  if (password && !A.verifyPassword(String(req.body.current_password || ''), req.user.pass_hash)) {
+    return res.status(400).json({error:'Current password is incorrect.'});
   }
+  if (password && (typeof password !== 'string' || password.length < 8)) {
+    return res.status(400).json({error:'New password must be at least 8 characters.'});
+  }
+  const hash = password ? A.hashPassword(password) : req.user.pass_hash;
+  const saved = await tx(async()=>{
+    const updated=await run('UPDATE users SET bio=?,skin=?,whatsapp=?,pass_hash=? WHERE id=? AND pass_hash=?',
+      bio,skin,whatsapp,hash,req.user.id,req.user.pass_hash);
+    if (!updated.changes) return false;
+    if (password) await run("DELETE FROM sessions WHERE user_id=? AND scope='customer'",req.user.id);
+    return true;
+  });
+  if (!saved) return res.sendStatus(409);
+  if (password) await A.createSession(res,req.user,'customer');
   res.json({ user: A.publicUser(await get('SELECT * FROM users WHERE id = ?', req.user.id)) });
 }));
 

@@ -27,21 +27,47 @@ if (process.env.VERCEL && (!/^\/[a-z0-9-]+$/i.test(ADMIN_BASE) || ADMIN_BASE ===
 }
 
 app.disable('x-powered-by');
-app.set('trust proxy', 1);
-app.use('/api/payments/stripe/webhook', express.raw({ type: 'application/json', limit: '256kb' }));
-app.use(express.json({ limit: process.env.VERCEL ? '4.25mb' : '36mb' }));
-app.use(express.urlencoded({ extended: false, limit: '2mb' }));
-
+app.set('trust proxy', process.env.VERCEL || process.env.TRUST_PROXY === '1' ? 1 : false);
+// Apply these even when an origin check or a body parser ends the request early.
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'same-origin');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   next();
 });
+app.use(['/api', ADMIN_BASE], (req, res, next) => {
+  res.set('Cache-Control', 'private, no-store');
+  next();
+});
+app.use('/api/payments/stripe/webhook', express.raw({ type: 'application/json', limit: '256kb' }));
+app.use((req,res,next) => {
+  if (!['GET','HEAD','OPTIONS'].includes(req.method) && req.path !== '/api/payments/stripe/webhook') {
+    const origin = req.get('origin');
+    if (req.get('sec-fetch-site') === 'cross-site' || (origin && origin !== req.protocol+'://'+req.get('host'))
+        || (req.headers['content-length'] !== '0' && !req.is('application/json') && (req.headers['content-length'] || req.headers['transfer-encoding']))) return res.sendStatus(403);
+  }
+  next();
+});
+const smallBody = express.json({ limit: '64kb', inflate: false });
+const uploadBody = express.json({ limit: process.env.VERCEL ? '4.25mb' : '36mb', inflate: false });
+app.use((req,res,next) => {
+  const upload = req.path.startsWith(ADMIN_BASE+'/api/') && /\/(file|images|deliveries)\/?$/.test(req.path);
+  (upload ? uploadBody : smallBody)(req,res,next);
+});
 
-app.use(asyncRoute(A.attachUser));
+// Static assets do not need a remote session lookup.
+app.use(['/api',ADMIN_BASE+'/api'],asyncRoute(A.attachUser));
 
 /* ---------------- public API ---------------- */
+function pluginAlias(req,res,next) {
+  req.url = req.url.replace(/^\/plugins(?=[/?]|$)/,'/scripts');
+  next();
+}
+app.get('/plugin.html',(req,res)=>res.sendFile(path.join(PUBLIC,'script.html')));
+app.get('/plugins.html',(req,res)=>res.sendFile(path.join(PUBLIC,'scripts.html')));
+app.get('/api/media/:id',asyncRoute(require('./src/media').image));
+app.use('/api',pluginAlias);
+app.use(ADMIN_BASE+'/api',pluginAlias);
 app.use('/api/auth', authRoutes);
 app.use('/api/community', communityRoutes);
 app.use('/api/custom-requests', customRoutes);
@@ -69,7 +95,10 @@ app.use((req, res) => {
 });
 
 app.use((err, req, res, next) => {
-  console.error('[error]', err.message);
+  if (err.status >= 400 && err.status < 500 && !res.headersSent) {
+    return res.status(err.status).json({error:err.status===413?'Request too large.':'Invalid request.'});
+  }
+  console.error('[error]', err.name, err.code);
   if (res.headersSent) return next(err);
   res.status(500).json({ error: 'Something broke on our side. Try again.' });
 });

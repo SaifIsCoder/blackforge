@@ -31,7 +31,6 @@ goto nodeok
 node -v
 echo.
 echo   This version is too old. BlockForge needs Node 22.5 or newer
-echo   because it uses Node's built-in SQLite database.
 echo.
 echo   Install the current LTS from https://nodejs.org
 echo   then close this window and run start.bat again.
@@ -42,18 +41,13 @@ exit /b 1
 :nodeok
 if not exist "node_modules" (
   echo   Installing dependencies...
-  call npm install --no-audit --no-fund
+  call npm ci --no-audit --no-fund
   if errorlevel 1 (
     echo.
     echo   Install failed. You need an internet connection for this step.
     pause
     exit /b 1
   )
-)
-
-if not exist "data\blockforge.db" (
-  echo   Preparing the demo data...
-  call node src\seed.js
 )
 
 echo.

@@ -15,12 +15,12 @@ document.addEventListener('bf:ready', async () => {
   try {
     const s = await api('/api/stats');
     document.getElementById('stats').innerHTML = [
-      ['n', s.scripts, 'scripts in the shop'],
+      ['n', s.scripts, 'plugins in the shop'],
       ['n', s.customers, 'server owners onboard'],
       ['n', s.deliveries, 'orders delivered'],
       ['n', s.downloads.toLocaleString(), 'downloads served'],
       ['n', s.avg_rating.toFixed(1) + ' / 5', `average across ${s.reviews} reviews`],
-      ['n', '< 24h', 'delivery promise, always met'],
+      ['n', 'Auto', 'download access'],
     ].map(([, n, l]) => `<div class="panel stat"><span class="n">${esc(String(n))}</span><span class="l">${esc(l)}</span></div>`).join('');
   } catch {}
 
@@ -55,14 +55,14 @@ document.addEventListener('bf:ready', async () => {
           </div>
         </div>
         <div class="row tight" style="margin:12px 0 8px">${hearts(r.rating)}
-          <a href="/script.html?s=${encodeURIComponent(r.slug)}" style="font-size:14.5px">${esc(r.title)}</a></div>
+          <a href="/plugin.html?s=${encodeURIComponent(r.slug)}" style="font-size:14.5px">${esc(r.title)}</a></div>
         <p style="margin:0">${esc(r.body)}</p>
       </article>`).join('');
   } catch {}
 
   /* featured + sale rows */
   try {
-    const { scripts } = await api('/api/scripts?sort=featured');
+    const { scripts } = await api('/api/plugins?sort=featured');
     const featured = scripts.filter((s) => s.featured).slice(0, 3);
     document.getElementById('featured').innerHTML =
       (featured.length ? featured : scripts.slice(0, 3)).map(scriptCard).join('');

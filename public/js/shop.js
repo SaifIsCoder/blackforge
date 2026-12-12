@@ -15,6 +15,8 @@ document.addEventListener('bf:ready', async () => {
   $sort.value = state.sort;
   $sale.checked = state.sale;
 
+  let generation=0;
+  load();
   try {
     const { categories } = await api('/api/categories');
     const total = categories.reduce((a, c) => a + c.n, 0);
@@ -33,6 +35,7 @@ document.addEventListener('bf:ready', async () => {
   } catch {}
 
   async function load() {
+    const request=++generation;
     const url = new URLSearchParams();
     if (state.q) url.set('q', state.q);
     if (state.category !== 'all') url.set('category', state.category);
@@ -43,9 +46,10 @@ document.addEventListener('bf:ready', async () => {
     const list = document.getElementById('list');
     list.innerHTML = '<div class="loader">Loading</div>';
     try {
-      const { scripts } = await api('/api/scripts?' + url.toString());
+      const { scripts } = await api('/api/plugins?' + url.toString());
+      if(request!==generation)return;
       document.getElementById('count').textContent =
-        scripts.length ? `${scripts.length} script${scripts.length === 1 ? '' : 's'}` : '';
+        scripts.length ? `${scripts.length} plugin${scripts.length === 1 ? '' : 's'}` : '';
       list.innerHTML = scripts.length
         ? scripts.map(scriptCard).join('')
         : `<div class="panel empty" style="grid-column:1/-1">
@@ -55,6 +59,7 @@ document.addEventListener('bf:ready', async () => {
            </div>`;
       wireCards();
     } catch (e) {
+      if(request!==generation)return;
       list.innerHTML = `<div class="notice err" style="grid-column:1/-1">${esc(e.message)}</div>`;
     }
   }
@@ -66,5 +71,4 @@ document.addEventListener('bf:ready', async () => {
 
   const cfg = BF.State.config || {};
   document.getElementById('curr').textContent = cfg.currency_symbol === '$' ? 'USD' : cfg.currency_symbol;
-  load();
 });

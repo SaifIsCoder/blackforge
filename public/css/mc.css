@@ -638,3 +638,14 @@ hr.mc { border: 0; height: 3px; background: var(--panel-lo); box-shadow: 0 1px 0
   html { scroll-behavior: auto; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+.plugin-cover{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border:2px solid #191a1b}
+.gallery{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:18px}
+.gallery a:first-child{grid-column:1/-1}
+.gallery img{object-fit:contain;background:#191a1b}
+
+.conversation{margin-top:16px;min-width:0}
+.messages{max-height:24rem;overflow:auto}
+.messages p{white-space:pre-wrap;overflow-wrap:anywhere;margin:.4rem 0}
+[data-ref], [data-results], #mineHead{min-width:0;overflow-wrap:anywhere}
+[data-ref] .row,#mineHead form{flex-wrap:wrap}

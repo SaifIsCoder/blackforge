@@ -8,14 +8,15 @@
 <link rel="stylesheet" href="/css/mc.css">
 <style>
   .cart-grid { display: grid; gap: 22px; grid-template-columns: minmax(0,1fr) 340px; align-items: start; }
-  .chest-row { display: flex; gap: 14px; align-items: center; padding: 12px; background: rgba(0,0,0,.28); box-shadow: inset 0 0 0 2px rgba(255,255,255,.05); margin-bottom: 10px; }
-  .pay-option { display: flex; gap: 12px; align-items: center; padding: 12px; cursor: pointer; background: rgba(0,0,0,.25); box-shadow: inset 0 0 0 2px rgba(255,255,255,.06); margin-bottom: 9px; }
-  .pay-option:hover { background: rgba(0,0,0,.4); }
-  .pay-option.sel { box-shadow: inset 0 0 0 3px var(--emerald); background: rgba(23,163,74,.12); }
-  .pay-option input { display: none; }
+  .chest-row { overflow-wrap:anywhere; display: flex; gap: 14px; align-items: center; padding: 12px; background: rgba(0,0,0,.28); box-shadow: inset 0 0 0 2px rgba(255,255,255,.05); margin-bottom: 10px; }
   .totals { list-style: none; margin: 0; padding: 0; font-size: 19px; }
   .totals li { display: flex; justify-content: space-between; padding: 9px 0; border-bottom: 2px solid rgba(255,255,255,.07); }
   @media (max-width: 900px) { .cart-grid { grid-template-columns: 1fr; } }
+  @media (max-width: 540px) {
+    .chest-row { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:10px; }
+    .chest-row .center { grid-column:2; text-align:left; }
+    .chest-row [data-rm] { grid-area:1 / 3; }
+  }
 </style>
 </head>
 <body>

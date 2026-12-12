@@ -1,6 +1,6 @@
 'use strict';
 /* Seeds a believable demo world: catalogue, customers, paid orders, reviews,
-   community chatter and a couple of custom requests.  `npm run reset` wipes first. */
+   community chatter and a couple of custom requests. */
 try { process.loadEnvFile(); } catch {}
 
 const fs = require('fs');
@@ -10,9 +10,11 @@ const { db, all, get, run, tx, setSetting, STORAGE_DIR, remoteDatabase } = requi
 const { hashPassword } = require('./auth');
 const { slugify, makeRef } = require('./util');
 
-if (remoteDatabase) throw new Error('Demo seed/reset is local only. Use npm run setup:admin for a shared database.');
+if (remoteDatabase || require('./environment').environment !== 'test' || process.env.SUPABASE_URL || process.env.BLOB_READ_WRITE_TOKEN) throw new Error('Demo seed requires isolated local test mode. Use npm run setup:admin for a shared database.');
 
-const RESET = process.argv.includes('--reset');
+const { environment, SAFEPAY_SANDBOX } = require('./environment');
+const currency = SAFEPAY_SANDBOX ? 'PKR' : 'USD';
+if (process.argv.includes('--reset')) throw new Error('Reset disabled. Use a new disposable workspace.');
 const SCRIPT_DIR = path.join(STORAGE_DIR, 'scripts');
 fs.mkdirSync(SCRIPT_DIR, { recursive: true });
 
@@ -361,14 +363,8 @@ const REVIEW_TEXTS = [
 
 /* ---------- run ---------- */
 async function seed() {
-  if (RESET) {
-    for (const t of ['post_likes', 'post_tags', 'comments', 'posts', 'reviews', 'entitlements',
-      'order_items', 'orders', 'cart_items', 'features', 'scripts', 'custom_requests',
-      'notifications', 'sessions', 'audit_log', 'outbox', 'users', 'settings']) {
-      try { await run(`DELETE FROM ${t}`); } catch {}
-    }
-    try { await run("DELETE FROM sqlite_sequence"); } catch {}
-    console.log('  wiped existing data');
+  if (await get('SELECT 1 FROM users LIMIT 1') || await get('SELECT 1 FROM scripts LIMIT 1')) {
+    throw new Error('Demo seeding requires an empty database.');
   }
 
   const ADMIN_USER = process.env.PRIMARY_ADMIN_USER || 'Notch_Admin';
@@ -390,7 +386,7 @@ async function seed() {
       await run(
         'INSERT INTO users(username, email, pass_hash, role, is_primary, skin, bio) VALUES(?,?,?,?,0,?,?)',
         'IronStaff', 'staff@blockforge.local', hashPassword('StaffKey#2024'), 'admin', 'alex',
-        'Support admin. Can verify payments, but cannot appoint admins.'
+        'Support admin. Manages plugins and custom requests.'
       );
     }
 
@@ -443,9 +439,9 @@ async function seed() {
 
       await tx(async () => {
         const r = await run(
-          `INSERT INTO orders(ref, user_id, status, total_cents, method, txn_ref, created_at, claimed_at, verified_at, verified_by)
-           VALUES(?,?,?,?,?,?, datetime('now', ?), datetime('now', ?), datetime('now', ?), ?)`,
-          makeRef('BF'), u.id, 'paid', total, ['Bank Transfer', 'Easypaisa', 'PayPal', 'USDT (TRC-20)'][i % 4],
+          `INSERT INTO orders(payment_environment, currency, payment_status, fulfillment_status, ref, user_id, status, total_cents, method, txn_ref, created_at, claimed_at, verified_at, verified_by)
+           VALUES(?,?,'paid','fulfilled',?,?,?,?,?,?, datetime('now', ?), datetime('now', ?), datetime('now', ?), ?)`,
+          environment, currency, makeRef('BF'), u.id, 'paid', total, ['Bank Transfer', 'Easypaisa', 'PayPal', 'USDT (TRC-20)'][i % 4],
           'TXN' + (100000 + i * 7919), `-${daysAgo} days`, `-${daysAgo} days`, `-${daysAgo - 1} days`, admin ? admin.id : null
         );
         const oid = Number(r.lastInsertRowid);
@@ -465,14 +461,14 @@ async function seed() {
       }
     }
 
-    /* one order sitting in the admin queue, so the dashboard has something to verify */
+    /* read-only historical unverified claim */
     const waiting = users[3];
     const target = scripts[6];
     await tx(async () => {
       const r = await run(
-        `INSERT INTO orders(ref, user_id, status, total_cents, method, txn_ref, note, created_at, claimed_at)
-         VALUES(?,?,'awaiting_verification',?,?,?,?, datetime('now','-3 hours'), datetime('now','-2 hours'))`,
-        makeRef('BF'), waiting.id, target.price_cents, 'Easypaisa', 'TXN884120',
+        `INSERT INTO orders(payment_environment, currency, payment_status, fulfillment_status, ref, user_id, status, total_cents, method, txn_ref, note, created_at, claimed_at)
+         VALUES(?,?,'processing','pending',?,?,'awaiting_verification',?,?,?,?, datetime('now','-3 hours'), datetime('now','-2 hours'))`,
+        environment, currency, makeRef('BF'), waiting.id, target.price_cents, 'Easypaisa', 'TXN884120',
         'Paid from my brother’s account, name will not match mine.'
       );
       await run('INSERT INTO order_items(order_id, script_id, title, price_cents) VALUES(?,?,?,?)',
@@ -509,7 +505,7 @@ async function seed() {
     if (staff) {
       await run(`INSERT INTO posts(user_id, channel, body, pinned, created_at) VALUES(?,?,?,1, datetime('now','-1 day'))`,
         staff.id, 'general',
-        'Welcome to the BlockForge community. Use #script-help for support, #showcase for builds, and tag your posts so people can find them later. Every purchase is delivered by a human within 24 hours — if yours is late, post here and we will chase it. #welcome #rules');
+        'Welcome to the BlockForge community. Use #script-help for support, #showcase for builds, and tag your posts so people can find them later. For payment questions, contact support privately. #welcome #rules');
     }
   }
 
@@ -528,7 +524,7 @@ async function seed() {
       'bot', 'Velocity / BungeeCord', '1.21', 12000, 'No rush',
       'Two-way chat bridge between the server and our Discord, plus role sync: when someone buys a rank in-game they get the matching Discord role, and losing the rank removes it. Needs to handle people leaving and rejoining the Discord without losing their link.',
       'new');
-    await run('UPDATE custom_requests SET quote_cents = ?, admin_note = ? WHERE status = ?',
+    await run('UPDATE custom_requests SET legacy_review=1, quote_cents = ?, admin_note = ? WHERE status = ?',
       32000, 'Scoped at roughly 14 days. Quote covers the framework, two example events and the Velocity sync layer.', 'quoted');
   }
 
@@ -537,15 +533,12 @@ async function seed() {
   console.log('');
   console.log('  Seed complete');
   console.log('  ------------------------------------------------');
-  console.log(`  Scripts     ${(await get('SELECT COUNT(*) n FROM scripts')).n}`);
+  console.log(`  Plugins     ${(await get('SELECT COUNT(*) n FROM scripts')).n}`);
   console.log(`  Users       ${(await get('SELECT COUNT(*) n FROM users')).n}`);
   console.log(`  Orders      ${(await get('SELECT COUNT(*) n FROM orders')).n}`);
   console.log(`  Reviews     ${(await get('SELECT COUNT(*) n FROM reviews')).n}`);
   console.log(`  Posts       ${(await get('SELECT COUNT(*) n FROM posts')).n}`);
   console.log('  ------------------------------------------------');
-  console.log(`  Primary admin : ${ADMIN_USER} / ${ADMIN_PASS}`);
-  console.log('  Staff admin   : IronStaff / StaffKey#2024');
-  console.log('  Any customer  : e.g. CobbleCrafter / demo1234');
   console.log('');
 }
 
